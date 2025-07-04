@@ -38,21 +38,54 @@ class WindDatabase:
     def _init_database(self):
         """Create database tables if they don't exist"""
         with self._get_connection() as conn:
+            # Create table with current schema
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS wind_data (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     datetime_utc TEXT NOT NULL,
                     datetime_local TEXT NOT NULL,
                     date TEXT NOT NULL,
+                    time TEXT NOT NULL,
                     wind_speed REAL,
                     wind_gust REAL,
-                    wind_direction REAL,
-                    is_morning_hours BOOLEAN NOT NULL DEFAULT 0,
-                    is_katabatic_event BOOLEAN NOT NULL DEFAULT 0,
+                    wind_direction INTEGER,
+                    temperature REAL,
+                    humidity REAL,
+                    pressure REAL,
+                    is_morning_hours INTEGER DEFAULT 0,
+                    is_katabatic_event INTEGER DEFAULT 0,
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     UNIQUE(datetime_local) ON CONFLICT REPLACE
                 )
             ''')
+            
+            # Check if time column exists and add it if missing (migration)
+            cursor = conn.cursor()
+            cursor.execute("PRAGMA table_info(wind_data)")
+            columns = [row[1] for row in cursor.fetchall()]
+            
+            if 'time' not in columns:
+                logger.info("Migrating database: adding time column")
+                cursor.execute('ALTER TABLE wind_data ADD COLUMN time TEXT NOT NULL DEFAULT "00:00:00"')
+                
+                # Update existing records to populate time column
+                cursor.execute('''
+                    UPDATE wind_data 
+                    SET time = substr(datetime_local, 12, 8) 
+                    WHERE time = "00:00:00"
+                ''')
+                
+            # Check for other missing columns and add them
+            missing_columns = []
+            expected_columns = ['temperature', 'humidity', 'pressure']
+            
+            for col in expected_columns:
+                if col not in columns:
+                    missing_columns.append(col)
+            
+            for col in missing_columns:
+                logger.info(f"Migrating database: adding {col} column")
+                cursor.execute(f'ALTER TABLE wind_data ADD COLUMN {col} REAL')
             
             # Create indexes for better performance
             conn.execute('CREATE INDEX IF NOT EXISTS idx_date ON wind_data(date)')
@@ -89,6 +122,13 @@ class WindDatabase:
                     logger.warning(f"Skipping record with missing required fields: {record}")
                     continue
                 
+                # Extract time from datetime_local
+                try:
+                    dt_local = datetime.fromisoformat(record['datetime_local'].replace('Z', '+00:00'))
+                    time_str = dt_local.strftime('%H:%M:%S')
+                except:
+                    time_str = "00:00:00"
+                
                 # Calculate derived fields
                 is_morning = record.get('is_morning_hours', False)
                 wind_speed = record.get('wind_speed', 0)
@@ -98,18 +138,22 @@ class WindDatabase:
                 
                 cursor.execute('''
                     INSERT OR REPLACE INTO wind_data 
-                    (datetime_utc, datetime_local, date, wind_speed, wind_gust, wind_direction,
-                     is_morning_hours, is_katabatic_event, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (datetime_utc, datetime_local, date, time, wind_speed, wind_gust, wind_direction,
+                     temperature, humidity, pressure, is_morning_hours, is_katabatic_event, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''', (
                     record['datetime_utc'],
                     record['datetime_local'], 
                     record['date'],
+                    time_str,
                     record.get('wind_speed'),
                     record.get('wind_gust'),
                     record.get('wind_direction'),
-                    is_morning,
-                    is_katabatic,
+                    record.get('temperature'),
+                    record.get('humidity'),
+                    record.get('pressure'),
+                    1 if is_morning else 0,
+                    1 if is_katabatic else 0,
                     datetime.now().isoformat()
                 ))
             

@@ -298,7 +298,7 @@ class KatabticDashboard:
         st.subheader("📋 Recent Data")
         
         # Tabs for different data views
-        tab1, tab2, tab3 = st.tabs(["Katabatic Events", "Recent Measurements", "Daily Summary"])
+        tab1, tab2, tab3, tab4 = st.tabs(["Katabatic Events", "Recent Measurements", "Daily Summary", "Export Data"])
         
         with tab1:
             # Recent katabatic events
@@ -378,39 +378,163 @@ class KatabticDashboard:
                 )
             else:
                 st.info("No daily summary data available")
+        
+        with tab4:
+            # Data export functionality
+            st.subheader("Export Data")
+            
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                export_start = st.date_input("Export Start Date", value=get_morrison_now().date() - timedelta(days=7))
+                export_end = st.date_input("Export End Date", value=get_morrison_now().date() - timedelta(days=1))
+            
+            with col2:
+                export_type = st.selectbox("Data Type", [
+                    "All Data",
+                    "Morning Hours Only", 
+                    "Katabatic Events Only"
+                ])
+            
+            if st.button("Generate Export"):
+                start_str = export_start.strftime('%Y-%m-%d')
+                end_str = export_end.strftime('%Y-%m-%d')
+                
+                # Get data based on selection
+                if export_type == "All Data":
+                    export_df = self.db.get_wind_data(start_str, end_str)
+                elif export_type == "Morning Hours Only":
+                    export_df = self.db.get_wind_data(start_str, end_str, morning_only=True)
+                else:  # Katabatic Events Only
+                    export_df = self.db.get_wind_data(start_str, end_str, katabatic_only=True)
+                
+                if not export_df.empty:
+                    # Format for export
+                    export_df['datetime_local'] = pd.to_datetime(export_df['datetime_local']).dt.strftime('%Y-%m-%d %H:%M:%S')
+                    
+                    # Convert to CSV
+                    csv = export_df.to_csv(index=False)
+                    
+                    # Download button
+                    filename = f"katabatic_wind_data_{start_str}_to_{end_str}_{export_type.lower().replace(' ', '_')}.csv"
+                    st.download_button(
+                        label="Download CSV",
+                        data=csv,
+                        file_name=filename,
+                        mime="text/csv"
+                    )
+                    
+                    st.success(f"Generated export with {len(export_df)} records")
+                    
+                    # Show preview
+                    st.subheader("Preview")
+                    st.dataframe(export_df.head(10))
+                    
+                else:
+                    st.warning("No data found for the selected criteria")
     
     def _collect_yesterday(self):
         """Collect data for yesterday"""
         try:
             with st.spinner("Collecting yesterday's data..."):
+                progress_bar = st.progress(0)
+                status_text = st.empty()
+                
+                status_text.text("Connecting to Ecowitt API...")
+                progress_bar.progress(25)
+                
                 records = self.collector.collect_yesterday()
+                progress_bar.progress(75)
                 
                 if records:
+                    status_text.text("Saving to database...")
                     inserted = self.db.insert_wind_data(records)
-                    st.success(f"Successfully collected {inserted} records for yesterday")
+                    progress_bar.progress(100)
+                    
+                    st.success(f"✅ Successfully collected {inserted} records for yesterday")
+                    status_text.empty()
+                    progress_bar.empty()
+                    
+                    # Show summary of collected data
+                    with st.expander("Collection Summary"):
+                        st.write(f"**Records collected:** {inserted}")
+                        if records:
+                            st.write(f"**Time range:** {records[0]['datetime_local']} to {records[-1]['datetime_local']}")
+                            wind_speeds = [r.get('wind_speed') for r in records if r.get('wind_speed')]
+                            if wind_speeds:
+                                st.write(f"**Wind speed range:** {min(wind_speeds):.1f} - {max(wind_speeds):.1f} mph")
+                    
                     st.rerun()
                 else:
-                    st.warning("No data collected for yesterday")
+                    progress_bar.progress(100)
+                    st.warning("⚠️ No data collected for yesterday. Check your device and API configuration.")
+                    status_text.empty()
+                    progress_bar.empty()
                     
         except Exception as e:
-            st.error(f"Failed to collect yesterday's data: {e}")
+            st.error(f"❌ Failed to collect yesterday's data: {e}")
+            st.info("💡 Troubleshooting tips:")
+            st.markdown("""
+            - Check your internet connection
+            - Verify your API credentials in the .env file
+            - Ensure your device MAC address is correct
+            - Check if your device was online yesterday
+            """)
             logger.error(f"Collection error: {e}")
     
     def _collect_date_range(self, start_date: str, end_date: str):
         """Collect data for date range"""
         try:
+            # Calculate number of days
+            start_dt = datetime.strptime(start_date, '%Y-%m-%d')
+            end_dt = datetime.strptime(end_date, '%Y-%m-%d')
+            num_days = (end_dt - start_dt).days + 1
+            
+            if num_days > 30:
+                st.warning("⚠️ Large date range detected. This may take a long time and use significant API quota.")
+                if not st.button("Continue anyway"):
+                    return
+            
             with st.spinner(f"Collecting data from {start_date} to {end_date}..."):
+                progress_bar = st.progress(0)
+                status_text = st.empty()
+                
+                status_text.text(f"Collecting data for {num_days} days...")
+                
                 records = self.collector.collect_date_range(start_date, end_date)
+                progress_bar.progress(75)
                 
                 if records:
+                    status_text.text("Saving to database...")
                     inserted = self.db.insert_wind_data(records)
-                    st.success(f"Successfully collected {inserted} records for date range")
+                    progress_bar.progress(100)
+                    
+                    st.success(f"✅ Successfully collected {inserted} records for date range")
+                    
+                    # Show collection summary
+                    with st.expander("Collection Summary"):
+                        st.write(f"**Date range:** {start_date} to {end_date}")
+                        st.write(f"**Days requested:** {num_days}")
+                        st.write(f"**Records collected:** {inserted}")
+                        
+                        if records:
+                            dates_collected = set(r['date'] for r in records)
+                            st.write(f"**Days with data:** {len(dates_collected)}")
+                            
+                            wind_speeds = [r.get('wind_speed') for r in records if r.get('wind_speed')]
+                            if wind_speeds:
+                                st.write(f"**Wind speed range:** {min(wind_speeds):.1f} - {max(wind_speeds):.1f} mph")
+                    
+                    status_text.empty()
+                    progress_bar.empty()
                     st.rerun()
                 else:
-                    st.warning("No data collected for the specified date range")
+                    st.warning("⚠️ No data collected for the specified date range")
+                    status_text.empty()
+                    progress_bar.empty()
                     
         except Exception as e:
-            st.error(f"Failed to collect data for date range: {e}")
+            st.error(f"❌ Failed to collect data for date range: {e}")
             logger.error(f"Collection error: {e}")
     
     def _fill_missing_days(self):

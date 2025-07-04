@@ -4,6 +4,7 @@ Handles fetching historical wind data and processing it for storage
 """
 import requests
 import logging
+import pytz
 from datetime import datetime, timedelta
 from typing import List, Dict, Optional
 import time
@@ -12,6 +13,7 @@ from config import ECOWITT_CONFIG, ANALYSIS_CONFIG, validate_config
 from timezone_utils import (
     parse_iso8601_to_morrison, 
     morrison_to_utc, 
+    utc_to_morrison,
     format_morrison_datetime,
     get_date_string,
     is_morning_hours,
@@ -122,55 +124,157 @@ class EcowittCollector:
         
         data = api_data['data']
         
-        # Extract wind data - API structure may vary
-        wind_data = data.get('wind', {})
+        # Extract outdoor data group which contains wind information
+        outdoor_data = data.get('outdoor', {})
+        wind_data = data.get('wind', {})  # Some devices may have separate wind group
         
-        if not wind_data:
-            logger.warning("No wind data found in API response")
+        if not outdoor_data and not wind_data:
+            logger.warning("No outdoor or wind data found in API response")
+            return records
+        
+        # Get timestamp lists from available data
+        timestamps = set()
+        
+        # Extract timestamps from outdoor data
+        for field_name, field_data in outdoor_data.items():
+            if isinstance(field_data, dict) and 'list' in field_data:
+                timestamps.update(field_data['list'].keys())
+        
+        # Extract timestamps from wind data if available
+        for field_name, field_data in wind_data.items():
+            if isinstance(field_data, dict) and 'list' in field_data:
+                timestamps.update(field_data['list'].keys())
+        
+        if not timestamps:
+            logger.warning("No timestamp data found in API response")
             return records
         
         # Process each timestamp
-        wind_speed_data = wind_data.get('wind_speed', {})
-        wind_gust_data = wind_data.get('wind_gust', {})
-        wind_direction_data = wind_data.get('wind_direction', {})
-        
-        # Get all timestamps from wind speed data
-        timestamps = list(wind_speed_data.keys()) if wind_speed_data else []
-        
-        for timestamp in timestamps:
+        for timestamp_str in timestamps:
             try:
-                # Parse timestamp and convert to Morrison time
-                morrison_dt = parse_iso8601_to_morrison(timestamp)
-                utc_dt = morrison_to_utc(morrison_dt)
+                # Convert Unix timestamp to datetime
+                timestamp_int = int(timestamp_str)
+                utc_dt = datetime.fromtimestamp(timestamp_int, tz=pytz.UTC)
+                morrison_dt = utc_to_morrison(utc_dt)
                 
                 # Filter to target date
                 record_date = get_date_string(morrison_dt)
                 if record_date != target_date:
                     continue
                 
-                # Extract wind measurements
-                wind_speed = wind_speed_data.get(timestamp)
-                wind_gust = wind_gust_data.get(timestamp)
-                wind_direction = wind_direction_data.get(timestamp)
+                # Extract measurements for this timestamp
+                record = {
+                    'datetime_utc': utc_dt.isoformat(),
+                    'datetime_local': morrison_dt.isoformat(),
+                    'date': record_date,
+                }
+                
+                # Extract outdoor data
+                if outdoor_data:
+                    # Temperature
+                    temp_data = outdoor_data.get('temperature', {}).get('list', {})
+                    if timestamp_str in temp_data:
+                        temp_value = temp_data[timestamp_str]
+                        if temp_value != '-' and temp_value is not None:
+                            try:
+                                record['temperature'] = float(temp_value)
+                            except (ValueError, TypeError):
+                                pass  # Skip invalid temperature values
+                    
+                    # Humidity
+                    humidity_data = outdoor_data.get('humidity', {}).get('list', {})
+                    if timestamp_str in humidity_data:
+                        humidity_value = humidity_data[timestamp_str]
+                        if humidity_value != '-' and humidity_value is not None:
+                            try:
+                                record['humidity'] = float(humidity_value)
+                            except (ValueError, TypeError):
+                                pass  # Skip invalid humidity values
+                
+                # Extract wind data (could be in outdoor or wind group)
+                wind_speed = None
+                wind_gust = None
+                wind_direction = None
+                
+                # Try outdoor group first
+                if 'wind_speed' in outdoor_data:
+                    wind_speed_data = outdoor_data['wind_speed'].get('list', {})
+                    if timestamp_str in wind_speed_data:
+                        speed_value = wind_speed_data[timestamp_str]
+                        if speed_value != '-' and speed_value is not None:
+                            try:
+                                wind_speed = float(speed_value)
+                            except (ValueError, TypeError):
+                                pass  # Skip invalid wind speed values
+                
+                if 'wind_gust' in outdoor_data:
+                    wind_gust_data = outdoor_data['wind_gust'].get('list', {})
+                    if timestamp_str in wind_gust_data:
+                        gust_value = wind_gust_data[timestamp_str]
+                        if gust_value != '-' and gust_value is not None:
+                            try:
+                                wind_gust = float(gust_value)
+                            except (ValueError, TypeError):
+                                pass  # Skip invalid wind gust values
+                
+                if 'wind_direction' in outdoor_data:
+                    wind_dir_data = outdoor_data['wind_direction'].get('list', {})
+                    if timestamp_str in wind_dir_data:
+                        dir_value = wind_dir_data[timestamp_str]
+                        if dir_value != '-' and dir_value is not None:
+                            try:
+                                wind_direction = float(dir_value)
+                            except (ValueError, TypeError):
+                                pass  # Skip invalid wind direction values
+                
+                # Try wind group if not found in outdoor
+                if wind_data:
+                    if wind_speed is None and 'wind_speed' in wind_data:
+                        wind_speed_data = wind_data['wind_speed'].get('list', {})
+                        if timestamp_str in wind_speed_data:
+                            speed_value = wind_speed_data[timestamp_str]
+                            if speed_value != '-' and speed_value is not None:
+                                try:
+                                    wind_speed = float(speed_value)
+                                except (ValueError, TypeError):
+                                    pass  # Skip invalid wind speed values
+                    
+                    if wind_gust is None and 'wind_gust' in wind_data:
+                        wind_gust_data = wind_data['wind_gust'].get('list', {})
+                        if timestamp_str in wind_gust_data:
+                            gust_value = wind_gust_data[timestamp_str]
+                            if gust_value != '-' and gust_value is not None:
+                                try:
+                                    wind_gust = float(gust_value)
+                                except (ValueError, TypeError):
+                                    pass  # Skip invalid wind gust values
+                    
+                    if wind_direction is None and 'wind_direction' in wind_data:
+                        wind_dir_data = wind_data['wind_direction'].get('list', {})
+                        if timestamp_str in wind_dir_data:
+                            dir_value = wind_dir_data[timestamp_str]
+                            if dir_value != '-' and dir_value is not None:
+                                try:
+                                    wind_direction = float(dir_value)
+                                except (ValueError, TypeError):
+                                    pass  # Skip invalid wind direction values
                 
                 # Validate wind speed
                 if wind_speed is not None:
-                    wind_speed = float(wind_speed)
                     if not (ANALYSIS_CONFIG['min_wind_speed_mph'] <= wind_speed <= ANALYSIS_CONFIG['max_wind_speed_mph']):
-                        logger.warning(f"Invalid wind speed {wind_speed} at {timestamp}")
+                        logger.warning(f"Invalid wind speed {wind_speed} at {timestamp_str}")
                         continue
+                    record['wind_speed'] = wind_speed
                 
-                # Validate wind gust
+                # Validate and add wind gust
                 if wind_gust is not None:
-                    wind_gust = float(wind_gust)
-                    if not (ANALYSIS_CONFIG['min_wind_speed_mph'] <= wind_gust <= ANALYSIS_CONFIG['max_wind_speed_mph']):
-                        wind_gust = None
+                    if (ANALYSIS_CONFIG['min_wind_speed_mph'] <= wind_gust <= ANALYSIS_CONFIG['max_wind_speed_mph']):
+                        record['wind_gust'] = wind_gust
                 
-                # Validate wind direction
+                # Validate and add wind direction
                 if wind_direction is not None:
-                    wind_direction = float(wind_direction)
-                    if not (0 <= wind_direction <= 360):
-                        wind_direction = None
+                    if 0 <= wind_direction <= 360:
+                        record['wind_direction'] = wind_direction
                 
                 # Check if this is during morning hours
                 morning_hours = is_morning_hours(
@@ -178,21 +282,12 @@ class EcowittCollector:
                     ANALYSIS_CONFIG['morning_start_hour'],
                     ANALYSIS_CONFIG['morning_end_hour']
                 )
-                
-                record = {
-                    'datetime_utc': utc_dt.isoformat(),
-                    'datetime_local': morrison_dt.isoformat(),
-                    'date': record_date,
-                    'wind_speed': wind_speed,
-                    'wind_gust': wind_gust,
-                    'wind_direction': wind_direction,
-                    'is_morning_hours': morning_hours
-                }
+                record['is_morning_hours'] = morning_hours
                 
                 records.append(record)
                 
             except Exception as e:
-                logger.error(f"Error processing timestamp {timestamp}: {e}")
+                logger.error(f"Error processing timestamp {timestamp_str}: {e}")
                 continue
         
         logger.info(f"Processed {len(records)} wind data records for {target_date}")

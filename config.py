@@ -15,8 +15,10 @@ ECOWITT_CONFIG = {
     'base_url': os.getenv('API_BASE_URL', 'https://api.ecowitt.net/api/v3'),
     'timeout': int(os.getenv('API_TIMEOUT_SECONDS', '30')),
     'cycle_type': '5min',  # 5-minute resolution for recent data
-    'call_back': 'wind',  # We only need wind data
+    'call_back': 'outdoor',  # Get outdoor weather data group
     'wind_speed_unitid': 9,  # mph
+    'temp_unitid': 2,        # Fahrenheit
+    'pressure_unitid': 4,    # inHg
 }
 
 # Database Configuration

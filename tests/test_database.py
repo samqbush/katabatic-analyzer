@@ -47,6 +47,8 @@ class TestWindDatabase:
                 'wind_speed': 18.5,
                 'wind_gust': 22.1,
                 'wind_direction': 270.0,
+                'temperature': 65.0,
+                'humidity': 45.0,
                 'is_morning_hours': True
             }
         ]
@@ -91,6 +93,7 @@ class TestWindDatabase:
                 'datetime_local': now.isoformat(),
                 'date': today,
                 'wind_speed': 20.0,  # Above threshold
+                'temperature': 55.0,
                 'is_morning_hours': True
             }
         ]
