@@ -1,0 +1,230 @@
+# 🌪️ Katabatic Wind Analyzer
+
+A specialized tool for analyzing wind patterns in Morrison, Colorado to detect katabatic winds (>15mph between 6-8am local time).
+
+## Overview
+
+This application collects historical wind data from the Ecowitt API and analyzes it to identify katabatic wind patterns. It features a local Streamlit dashboard for visualization and manual data collection.
+
+**Project Start Date:** July 4, 2025  
+**Location Focus:** Morrison, Colorado (America/Denver timezone)  
+**Purpose:** Detect and analyze katabatic wind events during morning hours
+
+## Features
+
+- 📊 **Data Collection**: Retrieve wind history from Ecowitt API with 5-minute resolution
+- 🌪️ **Katabatic Detection**: Identify wind speeds >15mph between 6-8am local time
+- 📈 **Interactive Dashboard**: Visual representation of wind patterns and events
+- 🗄️ **Local Storage**: SQLite database for historical data
+- 🕐 **Timezone Handling**: All data normalized to Morrison, CO local time
+- 📋 **Data Tables**: Human-readable tabular data display
+- 🔍 **Gap Management**: Detect and fill missing data days
+
+## Quick Start
+
+### 1. Setup Environment
+
+```bash
+# Clone and navigate to project
+cd katabatic-analyzer
+
+# Create and activate virtual environment
+python -m venv venv
+source venv/bin/activate  # On Windows: venv\Scripts\activate
+
+# Install dependencies
+pip install -r requirements.txt
+```
+
+### 2. Configure API Credentials
+
+```bash
+# Copy environment template
+cp .env.example .env
+
+# Edit .env file with your Ecowitt API credentials
+# Get credentials from: https://www.ecowitt.net/
+```
+
+Required environment variables in `.env`:
+```bash
+ECOWITT_APPLICATION_KEY=your_application_key_here
+ECOWITT_API_KEY=your_api_key_here
+ECOWITT_DEVICE_MAC=FF:FF:FF:FF:FF:FF
+```
+
+### 3. Test Installation
+
+```bash
+# Run foundation tests
+python test_foundation.py
+```
+
+### 4. Launch Dashboard
+
+```bash
+# Start Streamlit dashboard
+streamlit run app.py
+```
+
+Open http://localhost:8501 in your browser.
+
+## Usage
+
+### Data Collection
+
+The dashboard provides several data collection options:
+
+1. **Collect Yesterday**: Get data for the previous day
+2. **Fill Missing Days**: Automatically collect data for any missing days in the last week
+3. **Custom Date Range**: Collect data for a specific date range
+
+### Dashboard Features
+
+- **Data Status**: Visual calendar showing available data for the last 7 days
+- **Key Metrics**: Summary of katabatic events, strongest winds, and recent activity
+- **Interactive Charts**: Time series plots of morning wind speeds with katabatic event highlights
+- **Data Tables**: Detailed views of katabatic events, recent measurements, and daily summaries
+
+### Analysis
+
+The system automatically:
+- Converts all timestamps to Morrison, CO local time
+- Flags measurements during morning hours (6-8am)
+- Identifies katabatic events (wind speed >15mph during morning hours)
+- Calculates daily, weekly, and trend statistics
+
+## Project Structure
+
+```
+katabatic-analyzer/
+├── README.md                 # This file
+├── requirements.txt          # Python dependencies
+├── .env.example             # Environment template
+├── config.py               # Configuration settings
+├── app.py                  # Main Streamlit dashboard
+├── data_collector.py       # Ecowitt API integration
+├── analyzer.py            # Wind analysis and katabatic detection
+├── database.py            # SQLite database operations
+├── timezone_utils.py      # Morrison, CO timezone handling
+├── test_foundation.py     # Foundation validation script
+├── data/
+│   ├── wind_data.db       # SQLite database (created automatically)
+│   └── logs/              # Application logs
+├── tests/                 # Unit tests
+└── docs/                  # Documentation
+```
+
+## Configuration
+
+### Analysis Settings
+
+Default katabatic detection parameters (configurable in `config.py`):
+- **Threshold**: 15 mph wind speed
+- **Morning Hours**: 6:00 AM - 8:00 AM (Morrison time)
+- **Timezone**: America/Denver
+
+### API Settings
+
+The application uses Ecowitt's device history API:
+- **Resolution**: 5-minute intervals for recent data
+- **Data Fields**: Wind speed, wind gust, wind direction
+- **Rate Limits**: Respectful request timing with delays
+
+## Database Schema
+
+The SQLite database stores wind measurements with these key fields:
+- `datetime_local`: Morrison, CO local time
+- `wind_speed`: Wind speed in mph
+- `wind_gust`: Wind gust in mph  
+- `wind_direction`: Wind direction in degrees
+- `is_morning_hours`: Boolean flag for 6-8am period
+- `is_katabatic_event`: Boolean flag for katabatic events
+
+## Development
+
+### Running Tests
+
+```bash
+# Run unit tests
+pytest tests/
+
+# Run with coverage
+pytest tests/ --cov=.
+
+# Run foundation tests
+python test_foundation.py
+```
+
+### Code Quality
+
+```bash
+# Format code
+black .
+
+# Lint code
+flake8 .
+```
+
+### Debugging
+
+Logs are written to `./data/logs/katabatic_analyzer.log` with configurable verbosity.
+
+## API Documentation
+
+This project uses the Ecowitt Weather API. Key endpoints:
+
+- **Device History**: `/api/v3/device/history`
+- **Documentation**: See `docs/api-docs/Get-Device-History.md`
+
+### API Rate Limits
+
+- Respectful request timing (1 second between requests)
+- Daily data collection in single-day chunks
+- Automatic retry with exponential backoff
+
+## Troubleshooting
+
+### Common Issues
+
+1. **"Configuration error"**: Check that your `.env` file has valid API credentials
+2. **"No data collected"**: Verify your device MAC address and API permissions
+3. **"Import errors"**: Ensure all dependencies are installed: `pip install -r requirements.txt`
+
+### Getting Help
+
+1. Check the logs in `./data/logs/` for detailed error messages
+2. Run `python test_foundation.py` to validate setup
+3. Verify your Ecowitt device is online and reporting data
+
+## Data Storage
+
+- **Local Only**: All data stored locally in SQLite database
+- **No Cloud**: No data transmitted to external services (except Ecowitt API)
+- **Backup**: Database file at `./data/wind_data.db` can be backed up manually
+
+## Contributing
+
+This is a personal analysis project for Morrison, CO wind patterns. The codebase is designed to be modular and extensible.
+
+### Key Design Principles
+
+- **Local Operation**: No cloud dependencies beyond API calls
+- **Manual Control**: User-triggered data collection and analysis
+- **Timezone Accuracy**: All data properly normalized to Morrison time
+- **Data Integrity**: Comprehensive validation and error handling
+
+## License
+
+This project is for personal use analyzing local wind patterns in Morrison, Colorado.
+
+## Changelog
+
+### Version 1.0.0 (July 4, 2025)
+- Initial foundation implementation
+- Basic data collection from Ecowitt API
+- SQLite database with wind data schema
+- Streamlit dashboard with core features
+- Katabatic wind detection algorithm
+- Morrison, CO timezone handling
+- Unit tests and documentation
