@@ -129,6 +129,11 @@ class WindAnalyzerDashboard:
         
         st.markdown("---")
         
+        # Weather Analysis Section
+        self._render_weather_analysis()
+        
+        st.markdown("---")
+        
         # Key metrics
         self._render_key_metrics()
         
@@ -859,7 +864,238 @@ class WindAnalyzerDashboard:
         except Exception as e:
             st.error(f"Failed to fill missing days: {e}")
             logger.error(f"Fill missing days error: {e}")
+    
+    def _render_weather_analysis(self):
+        """Render weather analysis section with katabatic scoring"""
+        st.subheader("🌪️ Katabatic Wind Analysis")
+        
+        try:
+            # Import here to avoid circular imports
+            from weather_analysis_summary import get_dashboard_summary
+            
+            # Get weather analysis summary
+            weather_summary = get_dashboard_summary()
+            
+            if 'error' in weather_summary:
+                st.error(f"Weather analysis error: {weather_summary['error']}")
+                return
+                
+            # Display current katabatic score
+            katabatic = weather_summary.get('katabatic_analysis', {})
+            score = katabatic.get('score', 0)
+            max_score = katabatic.get('max_score', 10)
+            percentage = katabatic.get('percentage', 0)
+            status = katabatic.get('status', 'Unknown')
+            
+            # Create columns for metrics
+            col1, col2, col3, col4 = st.columns(4)
+            
+            with col1:
+                st.metric(
+                    label="Katabatic Score",
+                    value=f"{score}/{max_score}",
+                    delta=f"{percentage}%"
+                )
+            
+            with col2:
+                wind_dir = katabatic.get('wind_direction', 0)
+                is_katabatic_dir = katabatic.get('is_katabatic_direction', False)
+                dir_indicator = "✅" if is_katabatic_dir else "❌"
+                st.metric(
+                    label="Wind Direction",
+                    value=f"{wind_dir:.0f}°",
+                    delta=f"{dir_indicator} {'Katabatic' if is_katabatic_dir else 'Non-katabatic'}"
+                )
+            
+            with col3:
+                # Get recent conditions
+                recent = weather_summary.get('recent_conditions', {})
+                morrison = recent.get('morrison', {})
+                avg_wind = morrison.get('avg_wind_kph', 0)
+                st.metric(
+                    label="Avg Wind Speed",
+                    value=f"{avg_wind:.1f} km/h"
+                )
+            
+            with col4:
+                # Data status
+                data_status = weather_summary.get('data_status', {})
+                morrison_records = data_status.get('morrison', {}).get('total_records', 0)
+                st.metric(
+                    label="Weather Records",
+                    value=f"{morrison_records:,}"
+                )
+            
+            # Status indicator
+            if score >= 7:
+                st.success(f"🌪️ **{status}** - Excellent conditions for true downslope katabatic winds!")
+            elif score >= 5:
+                st.warning(f"🟡 **{status}** - Moderate katabatic indicators present")
+            elif score >= 3:
+                st.info(f"🔍 **{status}** - Some katabatic factors detected")
+            else:
+                st.error(f"❌ **{status}** - Current conditions not favorable for katabatic flow")
+            
+            # Factors contributing to score
+            factors = katabatic.get('factors', [])
+            if factors:
+                st.markdown("**Contributing Factors:**")
+                for factor in factors:
+                    st.markdown(f"• {factor}")
+            
+            # Insights and discoveries
+            insights = weather_summary.get('insights', [])
+            if insights:
+                st.markdown("### 🔍 Analysis Insights")
+                for insight in insights:
+                    severity = insight.get('severity', 'info')
+                    title = insight.get('title', '')
+                    message = insight.get('message', '')
+                    
+                    if severity == 'warning':
+                        st.warning(f"**{title}:** {message}")
+                    elif severity == 'error':
+                        st.error(f"**{title}:** {message}")
+                    else:
+                        st.info(f"**{title}:** {message}")
+            
+            # Recommendations
+            recommendations = weather_summary.get('recommendations', [])
+            if recommendations:
+                st.markdown("### 💡 Recommendations")
+                for rec in recommendations:
+                    priority = rec.get('priority', 'medium')
+                    title = rec.get('title', '')
+                    message = rec.get('message', '')
+                    
+                    if priority == 'high':
+                        st.success(f"🔥 **{title}:** {message}")
+                    elif priority == 'medium':
+                        st.info(f"📋 **{title}:** {message}")
+                    else:
+                        st.markdown(f"📝 **{title}:** {message}")
+            
+            # Katabatic Prediction for Verification
+            prediction = weather_summary.get('katabatic_prediction', {})
+            if prediction:
+                st.markdown("### 🔮 Tonight's Katabatic Prediction")
+                
+                pred_col1, pred_col2, pred_col3 = st.columns(3)
+                
+                with pred_col1:
+                    confidence = prediction.get('confidence', 'Unknown')
+                    prediction_text = prediction.get('prediction', 'No prediction')
+                    
+                    if confidence == 'HIGH':
+                        st.success(f"**{confidence} CONFIDENCE**")
+                        st.markdown(f"🌪️ {prediction_text}")
+                    elif confidence == 'MODERATE':
+                        st.warning(f"**{confidence} CONFIDENCE**")
+                        st.markdown(f"🟡 {prediction_text}")
+                    else:
+                        st.info(f"**{confidence} CONFIDENCE**") 
+                        st.markdown(f"🔍 {prediction_text}")
+                
+                with pred_col2:
+                    peak_timing = prediction.get('peak_timing', 'Unknown')
+                    expected_dir = prediction.get('expected_direction', 'Unknown')
+                    st.markdown("**Peak Timing:**")
+                    st.markdown(f"⏰ {peak_timing}")
+                    st.markdown("**Expected Direction:**")
+                    st.markdown(f"🧭 {expected_dir}")
+                
+                with pred_col3:
+                    expected_strength = prediction.get('expected_strength', 'Unknown')
+                    verification_note = prediction.get('verification_note', 'No verification needed')
+                    st.markdown("**Expected Strength:**")
+                    st.markdown(f"💨 {expected_strength}")
+                    st.markdown("**Verification:**")
+                    st.markdown(f"📝 {verification_note}")
+                
+                # Prediction details in info box
+                prediction_date = prediction.get('date_predicted_for', 'Unknown')
+                prediction_time = prediction.get('prediction_time', 'Unknown')
+                score = prediction.get('katabatic_score', 0)
+                percentage = prediction.get('percentage', 0)
+                
+                st.info(f"""
+                **Prediction Made:** {prediction_time[:19]} for {prediction_date}  
+                **Katabatic Score:** {score}/10 ({percentage}%)  
+                **Track this prediction to verify accuracy!**
+                """)
+            
+            # Add expandable section with technical details
+            with st.expander("🔧 Technical Analysis Details"):
+                st.markdown("### Current Weather Conditions")
+                
+                recent_conditions = weather_summary.get('recent_conditions', {})
+                
+                # Create comparison table
+                if 'morrison' in recent_conditions and 'evergreen' in recent_conditions:
+                    morrison_data = recent_conditions['morrison']
+                    evergreen_data = recent_conditions['evergreen']
+                    
+                    comparison_data = {
+                        'Location': ['Morrison (5,675 ft)', 'Evergreen (7,220 ft)', 'Difference'],
+                        'Temperature (°C)': [
+                            f"{morrison_data.get('avg_temp_c', 0):.1f}",
+                            f"{evergreen_data.get('avg_temp_c', 0):.1f}", 
+                            f"{(evergreen_data.get('avg_temp_c', 0) - morrison_data.get('avg_temp_c', 0)):.1f}"
+                        ],
+                        'Pressure (mb)': [
+                            f"{morrison_data.get('avg_pressure_mb', 0):.1f}",
+                            f"{evergreen_data.get('avg_pressure_mb', 0):.1f}",
+                            f"{(morrison_data.get('avg_pressure_mb', 0) - evergreen_data.get('avg_pressure_mb', 0)):.1f}"
+                        ],
+                        'Humidity (%)': [
+                            f"{morrison_data.get('avg_humidity', 0):.1f}",
+                            f"{evergreen_data.get('avg_humidity', 0):.1f}",
+                            f"{(evergreen_data.get('avg_humidity', 0) - morrison_data.get('avg_humidity', 0)):.1f}"
+                        ],
+                        'Cloud Cover (%)': [
+                            f"{morrison_data.get('avg_cloud_cover', 0):.1f}",
+                            f"{evergreen_data.get('avg_cloud_cover', 0):.1f}",
+                            f"{(evergreen_data.get('avg_cloud_cover', 0) - morrison_data.get('avg_cloud_cover', 0)):.1f}"
+                        ]
+                    }
+                    
+                    df_comparison = pd.DataFrame(comparison_data)
+                    st.dataframe(df_comparison, use_container_width=True)
+                
+                st.markdown("### Katabatic Scoring Methodology")
+                st.markdown("""
+                **Temperature Inversion (0-3 pts):** Evergreen cooler than Morrison
+                - Strong inversion (< -2.0°C): 3 pts
+                - Moderate inversion (-0.5 to -2.0°C): 2 pts  
+                - Weak inversion (< -0.5°C): 1 pt
+                
+                **Pressure Gradient (0-2 pts):** Morrison higher pressure
+                - Strong gradient (> 1.0 mb): 2 pts
+                - Moderate gradient (0.3-1.0 mb): 1 pt
+                
+                **Clear Skies (0-2 pts):** Low cloud cover
+                - Very clear (< 15%): 2 pts
+                - Mostly clear (15-30%): 1 pt
+                
+                **Timing (0-2 pts):** Peak katabatic hours
+                - Night hours (9PM-5AM): 2 pts
+                - Transition hours: 1 pt
+                
+                **Wind Activity (0-1 pt):** Active winds (> 8 km/h)
+                """)
+                
+                st.markdown("### Key Findings")
+                st.markdown("""
+                - **June 29 & July 2**: Your "good wind days" were **synoptic weather patterns** (regional winds), not katabatic flows
+                - **Wind Direction**: Good days had southerly winds (164-174°), katabatic requires westerly (225-315°)
+                - **Pattern Type**: Morrison experiences terrain-enhanced regional winds rather than true mountain katabatic flows
+                """)
+        
+        except Exception as e:
+            st.error(f"Error loading weather analysis: {str(e)}")
+            st.markdown("Weather analysis temporarily unavailable. Check system logs for details.")
 
+    # ...existing code...
 def main():
     """Main application entry point"""
     dashboard = WindAnalyzerDashboard()

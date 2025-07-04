@@ -27,6 +27,34 @@ DATABASE_CONFIG = {
     'timeout': 30.0,
 }
 
+# Weather API Configuration
+WEATHER_API_CONFIG = {
+    'visual_crossing_api_key': os.getenv('VISUAL_CROSSING_API_KEY'),
+    'base_url': 'https://weather.visualcrossing.com/VisualCrossingWebServices/rest/services/timeline',
+    'timeout': int(os.getenv('WEATHER_API_TIMEOUT_SECONDS', '30')),
+    'rate_limit_delay': float(os.getenv('WEATHER_API_DELAY_SECONDS', '1.0')),
+    'unit_group': 'metric',  # Use metric units (Celsius, km/h, etc.)
+    'max_retries': 3,
+}
+
+# Location Configuration for Weather Analysis
+LOCATION_CONFIG = {
+    'morrison': {
+        'name': 'Morrison, CO',
+        'lat': 39.6544,
+        'lon': -105.1989,
+        'elevation_ft': 5675,
+        'description': 'Lower elevation reference point'
+    },
+    'evergreen': {
+        'name': 'Evergreen, CO',
+        'lat': 39.6381,
+        'lon': -105.3281,
+        'elevation_ft': 7220,
+        'description': 'Higher elevation reference point'
+    }
+}
+
 # Timezone Configuration
 TIMEZONE_CONFIG = {
     'morrison_tz': os.getenv('MORRISON_TIMEZONE', 'America/Denver'),
@@ -58,13 +86,21 @@ LOGGING_CONFIG = {
 }
 
 # Validation function
-def validate_config():
-    """Validate that required configuration is present"""
+def validate_config(include_weather_api=False):
+    """
+    Validate that required configuration is present
+    
+    Args:
+        include_weather_api: Whether to require weather API configuration
+    """
     required_keys = [
         'ECOWITT_APPLICATION_KEY',
         'ECOWITT_API_KEY', 
         'ECOWITT_DEVICE_MAC'
     ]
+    
+    if include_weather_api:
+        required_keys.append('VISUAL_CROSSING_API_KEY')
     
     missing_keys = []
     for key in required_keys:
@@ -72,6 +108,13 @@ def validate_config():
             missing_keys.append(key)
     
     if missing_keys:
-        raise ValueError(f"Missing required environment variables: {', '.join(missing_keys)}")
+        if 'VISUAL_CROSSING_API_KEY' in missing_keys:
+            raise ValueError(f"Missing weather API key. Sign up at: https://www.visualcrossing.com/sign-up\nMissing: {', '.join(missing_keys)}")
+        else:
+            raise ValueError(f"Missing required environment variables: {', '.join(missing_keys)}")
     
     return True
+
+# Convenience exports for common paths
+DATABASE_PATH = DATABASE_CONFIG['path']
+WEATHER_API_KEY = WEATHER_API_CONFIG['visual_crossing_api_key']
