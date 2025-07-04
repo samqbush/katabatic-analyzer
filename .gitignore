@@ -71,3 +71,21 @@ htmlcov/
 # Temporary files
 *.tmp
 *.temp
+
+# Generated documentation (keep organized docs in docs/)
+*_ANALYSIS.md
+*_FEATURES.md
+*_FIX.md
+*_FIXES.md
+*_SUMMARY.md
+*_UPDATE.md
+WIND_PATTERN_ANALYSIS.md
+
+# Exported data files (temporary analysis)
+morning_wind_data.csv
+wind_summary.txt
+export_*.csv
+
+# Development scripts (temporary)
+analyze_wind_events.py
+diagnose_*.py

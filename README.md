@@ -1,13 +1,49 @@
-# 🌪️ Katabatic Wind Analyzer
+# 🪁 Morrison Wind Analyzer
 
-A specialized tool for analyzing wind patterns in Morrison, Colorado to detect katabatic winds (>15mph between 6-8am local time).
+A specialized wind analysis dashboard for wing foiling conditions in Morrison, Colorado. Analyzes morning wind patterns to identify ideal wing foiling sessions based on sustained average wind speeds.
 
-## Overview
+## 🎯 **Quick Start**
 
-This application collects historical wind data from the Ecowitt API and analyzes it to identify katabatic wind patterns. It features a local Streamlit dashboard for visualization and manual data collection.
+```bash
+# Setup
+cp .env.example .env  # Add your Ecowitt credentials
+pip install -r requirements.txt
 
-**Project Start Date:** July 4, 2025  
-**Location Focus:** Morrison, Colorado (America/Denver timezone)  
+# Run dashboard
+streamlit run app.py
+```
+
+## 🌪️ **Wing Foiling Conditions**
+
+- 🟥 **Strong Gear Day** (≥20 mph avg): Use smaller wing/board
+- 🟨 **Perfect Foiling** (15-19 mph avg): Ideal sustained winds  
+- ⬜ **Too Light** (<15 mph avg): Below foiling minimum
+
+## 📚 **Documentation**
+
+- **[Wing Foiling Guide](docs/wing-foiling-guide.md)** - Complete usage guide and features
+- **[Development Setup](docs/development.md)** - Setup, troubleshooting, and architecture
+- **[Changelog](docs/changelog.md)** - Recent updates and changes
+- **[API Documentation](docs/api-docs/)** - Ecowitt API integration details
+
+## 🚀 **Features**
+
+- **Real-time wind analysis** with 5-minute data resolution
+- **Wing foiling condition detection** based on sustained winds
+- **Interactive charts** showing time series and daily patterns
+- **Gear recommendations** for different wind conditions
+- **Export functionality** for detailed analysis
+- **Morrison timezone handling** for accurate morning hours
+
+## 📊 **Dashboard Sections**
+
+1. **Data Status** - 7-day data availability overview
+2. **Key Metrics** - Weekly wind event summary
+3. **Wind Charts** - Time series and daily average patterns
+4. **Foiling Analysis** - Detailed condition comparison
+5. **Data Tables** - Events, measurements, and export tools
+
+Built specifically for wing foiling enthusiasts who need reliable morning wind analysis in Morrison, Colorado.  
 **Purpose:** Detect and analyze strong wind events during morning hours
 
 ## Features
