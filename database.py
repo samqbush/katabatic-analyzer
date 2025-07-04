@@ -53,7 +53,7 @@ class WindDatabase:
                     humidity REAL,
                     pressure REAL,
                     is_morning_hours INTEGER DEFAULT 0,
-                    is_katabatic_event INTEGER DEFAULT 0,
+                    is_strong_wind_event INTEGER DEFAULT 0,
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     UNIQUE(datetime_local) ON CONFLICT REPLACE
                 )
@@ -77,7 +77,7 @@ class WindDatabase:
                 
             # Check for other missing columns and add them
             missing_columns = []
-            expected_columns = ['temperature', 'humidity', 'pressure']
+            expected_columns = ['temperature', 'humidity', 'pressure', 'is_strong_wind_event']
             
             for col in expected_columns:
                 if col not in columns:
@@ -85,13 +85,23 @@ class WindDatabase:
             
             for col in missing_columns:
                 logger.info(f"Migrating database: adding {col} column")
-                cursor.execute(f'ALTER TABLE wind_data ADD COLUMN {col} REAL')
+                if col == 'is_strong_wind_event':
+                    cursor.execute(f'ALTER TABLE wind_data ADD COLUMN {col} INTEGER DEFAULT 0')
+                else:
+                    cursor.execute(f'ALTER TABLE wind_data ADD COLUMN {col} REAL')
+            
+            # Migrate old katabatic_event column to new strong_wind_event column
+            if 'is_strong_wind_event' in columns and 'is_strong_wind_event' not in columns:
+                logger.info("Migrating database: renaming is_strong_wind_event to is_strong_wind_event")
+                cursor.execute('ALTER TABLE wind_data ADD COLUMN is_strong_wind_event INTEGER DEFAULT 0')
+                cursor.execute('UPDATE wind_data SET is_strong_wind_event = is_strong_wind_event')
+                # Note: SQLite doesn't support DROP COLUMN, so we leave the old column
             
             # Create indexes for better performance
             conn.execute('CREATE INDEX IF NOT EXISTS idx_date ON wind_data(date)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_datetime_local ON wind_data(datetime_local)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_morning_hours ON wind_data(is_morning_hours)')
-            conn.execute('CREATE INDEX IF NOT EXISTS idx_katabatic_events ON wind_data(is_katabatic_event)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_strong_wind_events ON wind_data(is_strong_wind_event)')
             
             conn.commit()
             logger.info(f"Database initialized at {self.db_path}")
@@ -132,14 +142,14 @@ class WindDatabase:
                 # Calculate derived fields
                 is_morning = record.get('is_morning_hours', False)
                 wind_speed = record.get('wind_speed', 0)
-                is_katabatic = (is_morning and 
+                is_strong_wind = (is_morning and 
                                wind_speed and 
-                               wind_speed > ANALYSIS_CONFIG['katabatic_threshold_mph'])
+                               wind_speed > ANALYSIS_CONFIG['wind_threshold_mph'])
                 
                 cursor.execute('''
                     INSERT OR REPLACE INTO wind_data 
                     (datetime_utc, datetime_local, date, time, wind_speed, wind_gust, wind_direction,
-                     temperature, humidity, pressure, is_morning_hours, is_katabatic_event, created_at)
+                     temperature, humidity, pressure, is_morning_hours, is_strong_wind_event, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''', (
                     record['datetime_utc'],
@@ -153,7 +163,7 @@ class WindDatabase:
                     record.get('humidity'),
                     record.get('pressure'),
                     1 if is_morning else 0,
-                    1 if is_katabatic else 0,
+                    1 if is_strong_wind else 0,
                     datetime.now().isoformat()
                 ))
             
@@ -171,7 +181,7 @@ class WindDatabase:
             start_date (str): Start date (YYYY-MM-DD format)
             end_date (str): End date (YYYY-MM-DD format)
             morning_only (bool): Only return morning hours data
-            katabatic_only (bool): Only return katabatic events
+            katabatic_only (bool): Only return strong wind events
             
         Returns:
             pd.DataFrame: Wind data
@@ -191,7 +201,7 @@ class WindDatabase:
             query += " AND is_morning_hours = 1"
             
         if katabatic_only:
-            query += " AND is_katabatic_event = 1"
+            query += " AND is_strong_wind_event = 1"
             
         query += " ORDER BY datetime_local"
         
@@ -260,12 +270,12 @@ class WindDatabase:
             ''', (start_date, end_date))
             total_records = cursor.fetchone()[0]
             
-            # Katabatic events
+            # Strong wind events  
             cursor.execute('''
                 SELECT COUNT(*) FROM wind_data 
-                WHERE date BETWEEN ? AND ? AND is_katabatic_event = 1
+                WHERE date BETWEEN ? AND ? AND is_strong_wind_event = 1
             ''', (start_date, end_date))
-            katabatic_events = cursor.fetchone()[0]
+            strong_wind_events = cursor.fetchone()[0]
             
             # Strongest wind speed
             cursor.execute('''
@@ -286,27 +296,27 @@ class WindDatabase:
         
         return {
             'total_records': total_records,
-            'katabatic_events': katabatic_events,
+            'strong_wind_events': strong_wind_events,
             'max_morning_wind_speed': max_morning_wind,
             'available_dates': available_dates,
             'missing_dates': missing_dates,
             'data_coverage': len(available_dates) / days * 100
         }
     
-    def get_katabatic_events(self, limit: int = 10) -> pd.DataFrame:
+    def get_strong_wind_events(self, limit: int = 10) -> pd.DataFrame:
         """
-        Get recent katabatic events
+        Get recent strong wind events (>15mph during morning hours)
         
         Args:
             limit (int): Maximum number of events to return
             
         Returns:
-            pd.DataFrame: Katabatic events data
+            pd.DataFrame: Strong wind events data
         """
         query = '''
             SELECT datetime_local, date, wind_speed, wind_gust, wind_direction
             FROM wind_data 
-            WHERE is_katabatic_event = 1
+            WHERE is_strong_wind_event = 1
             ORDER BY datetime_local DESC
             LIMIT ?
         '''
@@ -314,7 +324,7 @@ class WindDatabase:
         with self._get_connection() as conn:
             df = pd.read_sql_query(query, conn, params=[limit])
         
-        logger.info(f"Retrieved {len(df)} recent katabatic events")
+        logger.info(f"Retrieved {len(df)} recent strong wind events")
         return df
     
     def close(self):

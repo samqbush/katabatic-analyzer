@@ -8,7 +8,7 @@ This application collects historical wind data from the Ecowitt API and analyzes
 
 **Project Start Date:** July 4, 2025  
 **Location Focus:** Morrison, Colorado (America/Denver timezone)  
-**Purpose:** Detect and analyze katabatic wind events during morning hours
+**Purpose:** Detect and analyze strong wind events during morning hours
 
 ## Features
 
@@ -95,9 +95,9 @@ The dashboard provides several data collection options:
 
 - **Data Collection Panel**: One-click data collection with progress indicators
 - **Data Status**: Visual calendar showing available data for the last 7 days with gap detection
-- **Key Metrics**: Summary of katabatic events, strongest winds, and recent activity
-- **Interactive Charts**: Time series plots of morning wind speeds with katabatic event highlights
-- **Data Tables**: Detailed views of katabatic events, recent measurements, and daily summaries
+- **Key Metrics**: Summary of strong wind events, strongest winds, and recent activity
+- **Interactive Charts**: Time series plots of morning wind speeds with strong wind event highlights
+- **Data Tables**: Detailed views of strong wind events, recent measurements, and daily summaries
 - **Export Functionality**: Download data as CSV files with customizable filters
 
 ### Analysis Features
@@ -105,7 +105,7 @@ The dashboard provides several data collection options:
 The system automatically:
 - Converts all timestamps to Morrison, CO local time (America/Denver)
 - Flags measurements during morning hours (6-8am)
-- Identifies katabatic events (wind speed >15mph during morning hours)
+- Identifies strong wind events (wind speed >15mph during morning hours)
 - Calculates daily, weekly, and trend statistics
 - Validates data quality and filters invalid readings
 - Provides comprehensive error handling and user feedback
@@ -158,7 +158,7 @@ The SQLite database stores wind measurements with these key fields:
 - `wind_gust`: Wind gust in mph  
 - `wind_direction`: Wind direction in degrees
 - `is_morning_hours`: Boolean flag for 6-8am period
-- `is_katabatic_event`: Boolean flag for katabatic events
+- `is_strong_wind_event`: Boolean flag for strong wind events
 
 ## Development
 
@@ -187,7 +187,7 @@ flake8 .
 
 ### Debugging
 
-Logs are written to `./data/logs/katabatic_analyzer.log` with configurable verbosity.
+Logs are written to `./data/logs/wind_analyzer.log` with configurable verbosity.
 
 ## API Documentation
 

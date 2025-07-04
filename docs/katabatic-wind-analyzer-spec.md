@@ -16,7 +16,7 @@ This application will collect historical wind data from the Ecowitt API and anal
 - **Timezone Handling**: All data normalized to Morrison, CO local time (America/Denver)
 - **Katabatic Detection**: Identify wind speeds >15mph between 6-8am local time
 - **Gap Management**: Detect and fill missing data days
-- **Dashboard**: Visual representation of wind patterns and katabatic events
+- **Dashboard**: Visual representation of wind patterns and strong wind events
 - **Data Tables**: Human-readable tabular data display (not JSON)
 
 ### Non-Functional Requirements
@@ -79,14 +79,14 @@ CREATE TABLE wind_data (
     humidity REAL,                         -- Humidity percentage (0-100)
     pressure REAL,                         -- Atmospheric pressure in inHg
     is_morning_hours INTEGER DEFAULT 0,    -- 1 if 6-8am, 0 otherwise
-    is_katabatic_event INTEGER DEFAULT 0,  -- 1 if katabatic conditions met
+    is_strong_wind_event INTEGER DEFAULT 0,  -- 1 if katabatic conditions met
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(datetime_local) ON CONFLICT REPLACE
 );
 
 CREATE INDEX idx_date ON wind_data(date);
 CREATE INDEX idx_morning_hours ON wind_data(is_morning_hours);
-CREATE INDEX idx_katabatic_events ON wind_data(is_katabatic_event);
+CREATE INDEX idx_strong_wind_events ON wind_data(is_strong_wind_event);
 ```
 
 ### Data Processing Rules
@@ -124,9 +124,9 @@ API_PARAMS = {
 
 ### Katabatic Wind Detection Algorithm
 ```python
-def detect_katabatic_events(wind_data):
+def detect_strong_wind_events(wind_data):
     """
-    Detect katabatic wind events based on:
+    Detect strong wind events based on:
     1. Time: 6:00am - 8:00am Morrison local time
     2. Wind Speed: > 15 mph sustained
     3. Duration: Minimum event criteria (TBD)
@@ -136,16 +136,16 @@ def detect_katabatic_events(wind_data):
         (wind_data['hour'] < 8)
     ]
     
-    katabatic_events = morning_data[
+    strong_wind_events = morning_data[
         morning_data['wind_speed'] > 15
     ]
     
-    return katabatic_events
+    return strong_wind_events
 ```
 
 ### Statistical Analysis
 - **Daily Summary**: Max, min, average wind speeds for morning hours
-- **Event Frequency**: Count of katabatic events per day/week
+- **Event Frequency**: Count of strong wind events per day/week
 - **Pattern Recognition**: Day-of-week and seasonal patterns
 - **Trend Analysis**: Wind speed trends over time
 
@@ -196,7 +196,7 @@ def detect_katabatic_events(wind_data):
    - Sortable columns
    - Date/time filtering
    - Export to CSV option
-   - Highlight katabatic events
+   - Highlight strong wind events
 
 ## Configuration Management
 
@@ -216,7 +216,7 @@ LOG_LEVEL=INFO
 ### Configuration File (config.py)
 ```python
 ANALYSIS_CONFIG = {
-    'katabatic_threshold_mph': 15,
+    'wind_threshold_mph': 15,
     'morning_start_hour': 6,
     'morning_end_hour': 8,
     'default_analysis_days': 7,
@@ -267,7 +267,7 @@ DISPLAY_CONFIG = {
 - Production-ready user experience
 
 ### Phase 3: Analysis & Visualization (Days 7-10) 📋 PLANNED
-- [x] Implement katabatic wind detection algorithm ✅ (completed in Phase 2)
+- [x] Implement strong wind detection algorithm ✅ (completed in Phase 2)
 - [x] Create morning wind speed visualizations ✅ (completed in Phase 2)
 - [x] Build event summary statistics ✅ (completed in Phase 2)
 - [ ] Advanced data filtering and search capabilities
@@ -277,7 +277,7 @@ DISPLAY_CONFIG = {
 - [ ] Weather correlation features
 
 **Deliverables:**
-- ✅ Complete katabatic event detection (already delivered)
+- ✅ Complete strong wind event detection (already delivered)
 - ✅ Interactive charts and graphs (already delivered)
 - 🎯 Advanced analysis features
 - 🎯 Enhanced user interface
@@ -302,7 +302,7 @@ DISPLAY_CONFIG = {
 
 ### Minimum Viable Product (MVP) ✅ ACHIEVED
 - [x] Collect and store wind data for last 7 days
-- [x] Detect katabatic events (>15mph, 6-8am)
+- [x] Detect strong wind events (>15mph, 6-8am)
 - [x] Display data in human-readable dashboard
 - [x] Handle Morrison, CO timezone correctly
 - [x] Identify and fill missing data gaps
@@ -335,7 +335,7 @@ DISPLAY_CONFIG = {
 
 ### Phase 2 Features (Post-MVP)
 - Weather correlation with Morrison, CO historical data
-- Predictive modeling for katabatic events
+- Predictive modeling for strong wind events
 - Advanced statistical analysis
 - Data export and reporting features
 - Real-time monitoring capabilities

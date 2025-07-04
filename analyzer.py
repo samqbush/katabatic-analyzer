@@ -1,6 +1,6 @@
 """
-Wind analysis and katabatic wind detection
-Analyzes wind patterns to identify katabatic events
+Wind analysis for morning wind patterns
+Analyzes wind patterns to identify strong wind events during morning hours
 """
 import pandas as pd
 import numpy as np
@@ -16,8 +16,8 @@ from timezone_utils import get_morrison_now, get_date_string
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-class KatabticAnalyzer:
-    """Analyzes wind data to detect katabatic wind events"""
+class WindAnalyzer:
+    """Analyzes wind data to detect strong morning wind events"""
     
     def __init__(self, database: WindDatabase = None):
         """
@@ -27,22 +27,22 @@ class KatabticAnalyzer:
             database (WindDatabase): Database instance for data access
         """
         self.db = database or WindDatabase()
-        self.threshold_mph = ANALYSIS_CONFIG['katabatic_threshold_mph']
+        self.threshold_mph = ANALYSIS_CONFIG['wind_threshold_mph']
         self.morning_start = ANALYSIS_CONFIG['morning_start_hour']
         self.morning_end = ANALYSIS_CONFIG['morning_end_hour']
         
-        logger.info(f"Katabatic analyzer initialized with threshold {self.threshold_mph} mph")
+        logger.info(f"Wind analyzer initialized with threshold {self.threshold_mph} mph")
     
-    def detect_katabatic_events(self, start_date: str = None, end_date: str = None) -> pd.DataFrame:
+    def detect_strong_wind_events(self, start_date: str = None, end_date: str = None) -> pd.DataFrame:
         """
-        Detect katabatic wind events in the given date range
+        Detect strong wind events in the given date range
         
         Args:
             start_date (str): Start date (YYYY-MM-DD), defaults to last 7 days
             end_date (str): End date (YYYY-MM-DD), defaults to yesterday
             
         Returns:
-            pd.DataFrame: Detected katabatic events
+            pd.DataFrame: Detected strong wind events
         """
         # Set default date range if not provided
         if not end_date:
@@ -57,21 +57,21 @@ class KatabticAnalyzer:
             logger.warning(f"No morning wind data found for {start_date} to {end_date}")
             return pd.DataFrame()
         
-        # Filter for katabatic events (wind speed > threshold during morning hours)
-        katabatic_mask = (df['wind_speed'] > self.threshold_mph) & df['is_morning_hours']
-        katabatic_events = df[katabatic_mask].copy()
+        # Filter for strong wind events (wind speed > threshold during morning hours)
+        strong_wind_mask = (df['wind_speed'] > self.threshold_mph) & df['is_morning_hours']
+        strong_wind_events = df[strong_wind_mask].copy()
         
-        if not katabatic_events.empty:
+        if not strong_wind_events.empty:
             # Add derived columns
-            katabatic_events['event_strength'] = self._categorize_event_strength(katabatic_events['wind_speed'])
-            katabatic_events['time_of_day'] = pd.to_datetime(katabatic_events['datetime_local']).dt.strftime('%H:%M')
+            strong_wind_events['event_strength'] = self._categorize_event_strength(strong_wind_events['wind_speed'])
+            strong_wind_events['time_of_day'] = pd.to_datetime(strong_wind_events['datetime_local']).dt.strftime('%H:%M')
             
-        logger.info(f"Detected {len(katabatic_events)} katabatic events between {start_date} and {end_date}")
-        return katabatic_events
+        logger.info(f"Detected {len(strong_wind_events)} strong wind events between {start_date} and {end_date}")
+        return strong_wind_events
     
     def _categorize_event_strength(self, wind_speeds: pd.Series) -> pd.Series:
         """
-        Categorize katabatic event strength based on wind speed
+        Categorize strong wind event strength based on wind speed
         
         Args:
             wind_speeds (pd.Series): Wind speed values
@@ -122,7 +122,7 @@ class KatabticAnalyzer:
         daily_stats = df.groupby('date').agg({
             'wind_speed': ['mean', 'max', 'min', 'std'],
             'is_morning_hours': 'sum',  # Count of morning measurements
-            'is_katabatic_event': 'sum'  # Count of katabatic events
+            'is_strong_wind_event': 'sum'  # Count of strong wind events
         }).round(2)
         
         # Flatten column names
@@ -135,20 +135,20 @@ class KatabticAnalyzer:
         # Day of week patterns
         dow_stats = df.groupby('day_of_week').agg({
             'wind_speed': 'mean',
-            'is_katabatic_event': 'sum'
+            'is_strong_wind_event': 'sum'
         }).round(2)
         
         return {
             'daily_summary': daily_stats.to_dict('index'),
             'hourly_morning_patterns': hourly_stats.to_dict('index'),
             'day_of_week_patterns': dow_stats.to_dict('index'),
-            'total_katabatic_events': int(df['is_katabatic_event'].sum()),
+            'total_strong_wind_events': int(df['is_strong_wind_event'].sum()),
             'analysis_period': f"{start_date} to {end_date}"
         }
     
     def get_event_summary(self, days: int = 7) -> Dict:
         """
-        Get summary of katabatic events for recent period
+        Get summary of strong wind events for recent period
         
         Args:
             days (int): Number of recent days to analyze
@@ -159,7 +159,7 @@ class KatabticAnalyzer:
         end_date = get_date_string(get_morrison_now() - timedelta(days=1))
         start_date = get_date_string(get_morrison_now() - timedelta(days=days))
         
-        events_df = self.detect_katabatic_events(start_date, end_date)
+        events_df = self.detect_strong_wind_events(start_date, end_date)
         
         if events_df.empty:
             return {
@@ -191,7 +191,7 @@ class KatabticAnalyzer:
     
     def get_wind_direction_analysis(self, start_date: str = None, end_date: str = None) -> Dict:
         """
-        Analyze wind direction patterns during katabatic events
+        Analyze wind direction patterns during strong wind events
         
         Args:
             start_date (str): Start date (YYYY-MM-DD)
@@ -200,7 +200,7 @@ class KatabticAnalyzer:
         Returns:
             Dict: Wind direction analysis
         """
-        events_df = self.detect_katabatic_events(start_date, end_date)
+        events_df = self.detect_strong_wind_events(start_date, end_date)
         
         if events_df.empty or 'wind_direction' not in events_df.columns:
             return {}
@@ -251,7 +251,7 @@ class KatabticAnalyzer:
         # Group by date and calculate daily metrics
         daily_metrics = df.groupby('date').agg({
             'wind_speed': ['max', 'mean'],
-            'is_katabatic_event': 'sum'
+            'is_strong_wind_event': 'sum'
         })
         
         daily_metrics.columns = ['max_wind', 'avg_wind', 'katabatic_count']
@@ -303,7 +303,7 @@ class KatabticAnalyzer:
             'trend_analysis': trend_patterns,
             'generated_at': get_morrison_now().isoformat(),
             'analysis_parameters': {
-                'katabatic_threshold_mph': self.threshold_mph,
+                'wind_threshold_mph': self.threshold_mph,
                 'morning_hours': f"{self.morning_start}:00-{self.morning_end}:00",
                 'analysis_days': days
             }

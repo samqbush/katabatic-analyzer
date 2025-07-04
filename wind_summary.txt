@@ -1,0 +1,10 @@
+Katabatic Wind Analysis Summary
+========================================
+
+2025-07-03: Max=16.9mph, Avg=12.2mph, Events=3
+2025-07-02: Max=21.6mph, Avg=16.4mph, Events=16
+2025-07-01: Max=17.3mph, Avg=13.4mph, Events=8
+2025-06-30: Max=12.4mph, Avg=8.9mph, Events=0
+2025-06-29: Max=22.4mph, Avg=15.8mph, Events=11
+2025-06-28: Max=16.6mph, Avg=9.9mph, Events=2
+2025-06-27: Max=13.9mph, Avg=10.9mph, Events=0

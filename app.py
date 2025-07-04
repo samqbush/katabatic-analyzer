@@ -14,7 +14,7 @@ import os
 from config import validate_config, DISPLAY_CONFIG, ANALYSIS_CONFIG
 from database import WindDatabase
 from data_collector import EcowittCollector
-from analyzer import KatabticAnalyzer
+from analyzer import WindAnalyzer
 from timezone_utils import get_morrison_now, get_date_string
 
 # Configure logging
@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 # Page configuration
 st.set_page_config(
-    page_title="Katabatic Wind Analyzer",
+    page_title="Morrison Wind Analyzer",
     page_icon="🌪️",
     layout="wide",
     initial_sidebar_state="expanded"
@@ -38,7 +38,7 @@ st.markdown("""
         border-radius: 0.5rem;
         border-left: 4px solid #ff6b6b;
     }
-    .katabatic-event {
+    .strong-wind-event {
         background-color: #ffe6e6;
         padding: 0.5rem;
         border-radius: 0.25rem;
@@ -55,7 +55,7 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-class KatabticDashboard:
+class WindAnalyzerDashboard:
     """Main dashboard application class"""
     
     def __init__(self):
@@ -64,7 +64,7 @@ class KatabticDashboard:
             validate_config()
             self.db = WindDatabase()
             self.collector = EcowittCollector()
-            self.analyzer = KatabticAnalyzer(self.db)
+            self.analyzer = WindAnalyzer(self.db)
             self.config_valid = True
         except Exception as e:
             st.error(f"Configuration error: {e}")
@@ -73,7 +73,7 @@ class KatabticDashboard:
     def run(self):
         """Run the main dashboard"""
         # Header
-        st.title("🌪️ Katabatic Wind Analyzer")
+        st.title("🌪️ Morrison Wind Analyzer")
         st.subheader("Morrison, Colorado Wind Pattern Analysis")
         
         if not self.config_valid:
@@ -117,7 +117,7 @@ class KatabticDashboard:
         # Configuration display
         st.sidebar.subheader("Analysis Settings")
         st.sidebar.info(f"""
-        **Katabatic Threshold:** {ANALYSIS_CONFIG['katabatic_threshold_mph']} mph  
+        **Wind Threshold:** {ANALYSIS_CONFIG['wind_threshold_mph']} mph  
         **Morning Hours:** {ANALYSIS_CONFIG['morning_start_hour']}:00 - {ANALYSIS_CONFIG['morning_end_hour']}:00  
         **Timezone:** America/Denver
         """)
@@ -139,8 +139,9 @@ class KatabticDashboard:
         
         st.markdown("---")
         
-        # Data tables
-        self._render_data_tables()
+        # Data status and tables
+        self._render_data_status()
+        self._render_detailed_data_tables()
     
     def _render_data_status(self):
         """Render data availability status for recent days"""
@@ -173,9 +174,141 @@ class KatabticDashboard:
         **Missing Days:** {len(summary['missing_dates'])}
         """)
     
+    def _render_detailed_data_tables(self):
+        """Render detailed data tables with tabs"""
+        st.subheader("📋 Recent Data")
+        
+        # Tabs for different data views
+        tab1, tab2, tab3, tab4 = st.tabs(["Strong Wind Events", "Recent Measurements", "Daily Summary", "Export Data"])
+        
+        with tab1:
+            # Show strong wind events
+            events_df = self.db.get_strong_wind_events(50)
+            if not events_df.empty:
+                # Add a flag column for display
+                events_df = events_df.copy()
+                events_df['Strong Wind Event'] = '🌪️'
+                
+                st.dataframe(
+                    events_df,
+                    column_config={
+                        'datetime_local': st.column_config.DatetimeColumn('Date/Time', format="M/D/YY h:mm A"),
+                        'wind_speed': st.column_config.NumberColumn('Wind Speed (mph)', format="%.1f"),
+                        'wind_gust': st.column_config.NumberColumn('Wind Gust (mph)', format="%.1f"),
+                        'wind_direction': st.column_config.NumberColumn('Direction (°)', format="%d"),
+                        'Strong Wind Event': st.column_config.TextColumn('Event', width="small")
+                    },
+                    hide_index=True,
+                    use_container_width=True
+                )
+            else:
+                st.info("No strong wind events detected yet. Collect more morning data to see events.")
+        
+        with tab2:
+            # Show recent measurements - get last 3 days of data
+            from datetime import datetime, timedelta
+            from timezone_utils import get_morrison_now, get_date_string
+            
+            end_date = get_date_string(get_morrison_now())
+            start_date = get_date_string(get_morrison_now() - timedelta(days=3))
+            
+            recent_df = self.db.get_wind_data(start_date, end_date)
+            if not recent_df.empty:
+                # Sort by datetime and take the most recent 50 records
+                recent_df = recent_df.sort_values('datetime_local', ascending=False).head(50)
+                
+                # Limit columns for better display
+                columns = ['datetime_local', 'wind_speed', 'wind_gust', 'wind_direction', 'is_morning_hours', 'is_strong_wind_event']
+                display_df = recent_df[columns].copy()
+                
+                st.dataframe(
+                    display_df,
+                    column_config={
+                        'datetime_local': 'Date/Time',
+                        'wind_speed': st.column_config.NumberColumn('Wind Speed (mph)', format="%.1f"),
+                        'wind_gust': st.column_config.NumberColumn('Wind Gust (mph)', format="%.1f"),
+                        'wind_direction': st.column_config.NumberColumn('Direction (°)', format="%d"),
+                        'is_morning_hours': 'Morning Hours',
+                        'is_strong_wind_event': 'Strong Wind Event'
+                    },
+                    use_container_width=True
+                )
+            else:
+                st.info("No recent measurement data available")
+        
+        with tab3:
+            # Daily summary
+            daily_patterns = self.analyzer.analyze_daily_patterns()
+            
+            if daily_patterns and 'daily_summary' in daily_patterns:
+                summary_df = pd.DataFrame.from_dict(daily_patterns['daily_summary'], orient='index')
+                summary_df.index.name = 'Date'
+                summary_df = summary_df.reset_index()
+                
+                st.dataframe(
+                    summary_df,
+                    column_config={
+                        'Date': 'Date',
+                        'wind_speed_mean': st.column_config.NumberColumn('Avg Wind (mph)', format="%.1f"),
+                        'wind_speed_max': st.column_config.NumberColumn('Max Wind (mph)', format="%.1f"),
+                        'is_strong_wind_event_sum': st.column_config.NumberColumn('Strong Wind Events', format="%d")
+                    },
+                    use_container_width=True
+                )
+            else:
+                st.info("No daily summary data available")
+        
+        with tab4:
+            # Export functionality
+            st.markdown("### 📤 Export Wind Data")
+            
+            col1, col2 = st.columns(2)
+            with col1:
+                export_start = st.date_input("Start Date", value=pd.Timestamp.now() - pd.Timedelta(days=7))
+                export_end = st.date_input("End Date", value=pd.Timestamp.now())
+            
+            with col2:
+                export_type = st.selectbox("Data Type", [
+                    "All Data",
+                    "Morning Hours Only", 
+                    "Strong Wind Events Only"
+                ])
+            
+            if st.button("Generate Export"):
+                start_str = export_start.strftime('%Y-%m-%d')
+                end_str = export_end.strftime('%Y-%m-%d')
+                
+                # Get data based on selection
+                if export_type == "All Data":
+                    export_df = self.db.get_wind_data(start_str, end_str)
+                elif export_type == "Morning Hours Only":
+                    export_df = self.db.get_wind_data(start_str, end_str, morning_only=True)
+                else:  # Strong Wind Events Only
+                    export_df = self.db.get_wind_data(start_str, end_str, katabatic_only=True)
+                
+                if not export_df.empty:
+                    # Format for export
+                    export_df['datetime_local'] = pd.to_datetime(export_df['datetime_local']).dt.strftime('%Y-%m-%d %H:%M:%S')
+                    
+                    # Convert to CSV
+                    csv = export_df.to_csv(index=False)
+                    
+                    # Download button
+                    filename = f"morrison_wind_data_{start_str}_to_{end_str}_{export_type.lower().replace(' ', '_')}.csv"
+                    st.download_button(
+                        label="Download CSV",
+                        data=csv,
+                        file_name=filename,
+                        mime='text/csv'
+                    )
+                    
+                    st.success(f"Export ready! {len(export_df)} records")
+                else:
+                    st.warning("No data found for the selected criteria")
+    
     def _render_key_metrics(self):
         """Render key metrics and summary cards"""
-        st.subheader("🌪️ Katabatic Events Summary")
+        st.subheader("🌪️ Strong Wind Events Summary")
         
         # Get event summary
         event_summary = self.analyzer.get_event_summary(days=7)
@@ -217,8 +350,8 @@ class KatabticDashboard:
         """Render charts and visualizations"""
         st.subheader("📈 Morning Wind Speed Analysis (6-8am)")
         
-        # Get recent wind data
-        end_date = get_date_string(get_morrison_now() - timedelta(days=1))
+        # Get recent wind data - include today and last 14 days
+        end_date = get_date_string(get_morrison_now())  # Include today
         start_date = get_date_string(get_morrison_now() - timedelta(days=14))
         
         df = self.db.get_wind_data(start_date, end_date, morning_only=True)
@@ -226,6 +359,9 @@ class KatabticDashboard:
         if not df.empty:
             # Convert datetime for plotting
             df['datetime_local'] = pd.to_datetime(df['datetime_local'])
+            
+            # Show data range being displayed
+            st.info(f"📊 Showing morning wind data from {start_date} to {end_date} ({len(df)} measurements)")
             
             # Create time series chart
             fig = go.Figure()
@@ -236,202 +372,336 @@ class KatabticDashboard:
                 y=df['wind_speed'],
                 mode='lines+markers',
                 name='Wind Speed',
-                line=dict(color='#1f77b4'),
-                marker=dict(size=4)
+                line=dict(color='#1f77b4', width=2),
+                marker=dict(size=4),
+                hovertemplate='<b>%{x}</b><br>Wind Speed: %{y:.1f} mph<extra></extra>'
             ))
             
-            # Add katabatic threshold line
+            # Add wind threshold line
             fig.add_hline(
-                y=ANALYSIS_CONFIG['katabatic_threshold_mph'],
+                y=ANALYSIS_CONFIG['wind_threshold_mph'],
                 line_dash="dash",
                 line_color="red",
-                annotation_text=f"Katabatic Threshold ({ANALYSIS_CONFIG['katabatic_threshold_mph']} mph)"
+                annotation_text=f"Wind Threshold ({ANALYSIS_CONFIG['wind_threshold_mph']} mph)"
             )
             
-            # Highlight katabatic events
-            katabatic_events = df[df['is_katabatic_event'] == True]
-            if not katabatic_events.empty:
+            # Highlight strong wind events with better visibility
+            strong_wind_events = df[df['is_strong_wind_event'] == True]
+            if not strong_wind_events.empty:
                 fig.add_trace(go.Scatter(
-                    x=katabatic_events['datetime_local'],
-                    y=katabatic_events['wind_speed'],
+                    x=strong_wind_events['datetime_local'],
+                    y=strong_wind_events['wind_speed'],
                     mode='markers',
-                    name='Katabatic Events',
-                    marker=dict(color='red', size=8, symbol='star')
+                    name='Strong Wind Events',
+                    marker=dict(color='red', size=10, symbol='star'),
+                    hovertemplate='<b>STRONG WIND EVENT</b><br>%{x}<br>Wind Speed: %{y:.1f} mph<extra></extra>'
                 ))
             
             fig.update_layout(
-                title="Morning Wind Speed Patterns",
+                title="Morning Wind Speed Patterns (5-minute intervals)",
                 xaxis_title="Date/Time",
                 yaxis_title="Wind Speed (mph)",
                 height=DISPLAY_CONFIG['chart_height'],
-                hovermode='x unified'
+                hovermode='x unified',
+                showlegend=True
             )
             
             st.plotly_chart(fig, use_container_width=True)
             
-            # Daily maximum wind speeds
-            daily_max = df.groupby('date')['wind_speed'].max().reset_index()
+            # Daily maximum wind speeds with better highlighting
+            daily_stats = df.groupby('date').agg({
+                'wind_speed': ['max', 'mean', 'count']
+            }).round(1)
+            daily_stats.columns = ['max_wind', 'avg_wind', 'count']
+            daily_stats = daily_stats.reset_index()
             
-            if len(daily_max) > 1:
-                fig_daily = px.bar(
-                    daily_max,
-                    x='date',
-                    y='wind_speed',
-                    title="Daily Maximum Morning Wind Speed",
-                    labels={'wind_speed': 'Max Wind Speed (mph)', 'date': 'Date'}
-                )
+            # Add color coding based on average wind for wing foiling
+            daily_stats['color'] = daily_stats['avg_wind'].apply(
+                lambda x: 'red' if x >= 20 else 'orange' if x >= 15 else 'lightblue'
+            )
+            
+            if len(daily_stats) > 1:
+                fig_daily = go.Figure()
+                
+                fig_daily.add_trace(go.Bar(
+                    x=daily_stats['date'],
+                    y=daily_stats['avg_wind'],
+                    name='Daily Avg Wind Speed',
+                    marker_color=daily_stats['color'],
+                    text=daily_stats['avg_wind'],
+                    textposition='auto',
+                    hovertemplate='<b>%{x}</b><br>' +
+                                'Avg Wind: %{y:.1f} mph<br>' +
+                                'Max Wind: %{customdata[0]:.1f} mph<br>' +
+                                'Measurements: %{customdata[1]}<extra></extra>',
+                    customdata=daily_stats[['max_wind', 'count']].values
+                ))
                 
                 fig_daily.add_hline(
-                    y=ANALYSIS_CONFIG['katabatic_threshold_mph'],
+                    y=ANALYSIS_CONFIG['wind_threshold_mph'],
                     line_dash="dash",
-                    line_color="red"
+                    line_color="red",
+                    annotation_text="Wind Threshold"
                 )
                 
-                fig_daily.update_layout(height=300)
+                fig_daily.update_layout(
+                    title="Daily Average Morning Wind Speed (Wing Foiling Conditions)",
+                    xaxis_title="Date",
+                    yaxis_title="Avg Wind Speed (mph)",
+                    height=300,
+                    showlegend=False
+                )
+                
                 st.plotly_chart(fig_daily, use_container_width=True)
+                
+                # Add a summary table showing the daily stats
+                st.subheader("📊 Daily Morning Wind Summary")
+                
+                # Add color legend focused on wing foiling conditions
+                st.markdown("""
+                **Wing Foiling Conditions (Based on Average Wind):**
+                - 🟥 **Strong Gear Day** (≥20 mph avg): Use smaller wing/board - high wind gear
+                - 🟨 **Perfect Foiling** (15-19 mph avg): Ideal sustained winds for wing foiling  
+                - ⬜ **Too Light** (<15 mph avg): Below minimum for wing foiling
+                """)
+                
+                # Format for display
+                display_stats = daily_stats[['date', 'max_wind', 'avg_wind', 'count']].copy()
+                display_stats.columns = ['Date', 'Max Wind (mph)', 'Avg Wind (mph)', 'Measurements']
+                
+                # Highlight based on AVERAGE wind for wing foiling conditions
+                display_stats = display_stats.style.apply(
+                    lambda row: ['background-color: #ffb3b3; color: #000000; font-weight: bold' if row['Avg Wind (mph)'] >= 20 
+                               else 'background-color: #fff3cd; color: #000000; font-weight: bold' if row['Avg Wind (mph)'] >= 15
+                               else '' for _ in row], axis=1
+                )
+                
+                st.dataframe(display_stats, use_container_width=True)
+                
+                # Add detailed wind pattern analysis
+                self._render_wind_pattern_analysis(daily_stats)
         
         else:
             st.warning("No morning wind data available for visualization")
+            st.info(f"Tried to load data from {start_date} to {end_date}")
     
-    def _render_data_tables(self):
-        """Render data tables"""
-        st.subheader("📋 Recent Data")
+    def _render_wind_pattern_analysis(self, daily_stats):
+        """Render detailed wind pattern analysis similar to the markdown analysis"""
+        st.subheader("🪁 Wing Foiling Conditions Analysis")
         
-        # Tabs for different data views
-        tab1, tab2, tab3, tab4 = st.tabs(["Katabatic Events", "Recent Measurements", "Daily Summary", "Export Data"])
+        if len(daily_stats) < 2:
+            st.info("Need at least 2 days of data for wing foiling analysis")
+            return
         
-        with tab1:
-            # Recent katabatic events
-            events_df = self.db.get_katabatic_events(limit=20)
-            
-            if not events_df.empty:
-                # Format for display
-                events_display = events_df.copy()
-                events_display['datetime_local'] = pd.to_datetime(events_display['datetime_local']).dt.strftime('%Y-%m-%d %H:%M')
-                events_display['wind_speed'] = events_display['wind_speed'].round(1)
-                
-                if 'wind_gust' in events_display.columns:
-                    events_display['wind_gust'] = events_display['wind_gust'].round(1)
-                
-                st.dataframe(
-                    events_display,
-                    column_config={
-                        'datetime_local': 'Date/Time',
-                        'wind_speed': st.column_config.NumberColumn('Wind Speed (mph)', format="%.1f"),
-                        'wind_gust': st.column_config.NumberColumn('Wind Gust (mph)', format="%.1f"),
-                        'wind_direction': st.column_config.NumberColumn('Direction (°)', format="%.0f")
-                    },
-                    use_container_width=True
-                )
-            else:
-                st.info("No katabatic events found in recent data")
+        # Find the best wing foiling days for comparison
+        best_avg_day = daily_stats.loc[daily_stats['avg_wind'].idxmax()]
+        foiling_days = daily_stats[daily_stats['avg_wind'] >= 15]
         
-        with tab2:
-            # Recent measurements
-            end_date = get_date_string(get_morrison_now() - timedelta(days=1))
-            start_date = get_date_string(get_morrison_now() - timedelta(days=3))
-            
-            recent_df = self.db.get_wind_data(start_date, end_date)
-            
-            if not recent_df.empty:
-                # Format for display
-                display_df = recent_df.tail(50).copy()
-                display_df['datetime_local'] = pd.to_datetime(display_df['datetime_local']).dt.strftime('%Y-%m-%d %H:%M')
-                
-                # Select relevant columns
-                columns = ['datetime_local', 'wind_speed', 'wind_gust', 'wind_direction', 'is_morning_hours', 'is_katabatic_event']
-                display_df = display_df[columns]
-                
-                st.dataframe(
-                    display_df,
-                    column_config={
-                        'datetime_local': 'Date/Time',
-                        'wind_speed': st.column_config.NumberColumn('Wind Speed (mph)', format="%.1f"),
-                        'wind_gust': st.column_config.NumberColumn('Wind Gust (mph)', format="%.1f"),
-                        'wind_direction': st.column_config.NumberColumn('Direction (°)', format="%.0f"),
-                        'is_morning_hours': 'Morning Hours',
-                        'is_katabatic_event': 'Katabatic Event'
-                    },
-                    use_container_width=True
-                )
-            else:
-                st.info("No recent measurement data available")
+        if not foiling_days.empty:
+            # Find most consistent foiling day (best avg to max ratio among foiling days)
+            foiling_days = foiling_days.copy()
+            foiling_days['consistency'] = foiling_days['avg_wind'] / foiling_days['max_wind']
+            most_consistent_foiling = foiling_days.loc[foiling_days['consistency'].idxmax()]
+        else:
+            most_consistent_foiling = best_avg_day
         
-        with tab3:
-            # Daily summary
-            daily_patterns = self.analyzer.analyze_daily_patterns()
-            
-            if daily_patterns and 'daily_summary' in daily_patterns:
-                summary_df = pd.DataFrame.from_dict(daily_patterns['daily_summary'], orient='index')
-                summary_df.index.name = 'Date'
-                summary_df = summary_df.reset_index()
-                
-                st.dataframe(
-                    summary_df,
-                    column_config={
-                        'Date': 'Date',
-                        'wind_speed_mean': st.column_config.NumberColumn('Avg Wind (mph)', format="%.1f"),
-                        'wind_speed_max': st.column_config.NumberColumn('Max Wind (mph)', format="%.1f"),
-                        'is_katabatic_event_sum': st.column_config.NumberColumn('Katabatic Events', format="%d")
-                    },
-                    use_container_width=True
-                )
-            else:
-                st.info("No daily summary data available")
+        # Get detailed data for comparison
+        with self.db._get_connection() as conn:
+            analysis_data = pd.read_sql_query('''
+                SELECT 
+                    date,
+                    time,
+                    ROUND(wind_speed, 1) as wind_speed,
+                    ROUND(wind_gust, 1) as wind_gust,
+                    ROUND(wind_direction, 0) as wind_direction,
+                    is_strong_wind_event
+                FROM wind_data 
+                WHERE date IN (?, ?)
+                AND is_morning_hours = 1
+                AND wind_speed IS NOT NULL
+                ORDER BY date, time
+            ''', conn, params=(best_avg_day.name, most_consistent_foiling.name))
         
-        with tab4:
-            # Data export functionality
-            st.subheader("Export Data")
-            
+        if not analysis_data.empty:
             col1, col2 = st.columns(2)
             
             with col1:
-                export_start = st.date_input("Export Start Date", value=get_morrison_now().date() - timedelta(days=7))
-                export_end = st.date_input("Export End Date", value=get_morrison_now().date() - timedelta(days=1))
+                st.markdown("### 🪁 Best Average Wind Day")
+                avg_date = best_avg_day.name
+                avg_data = analysis_data[analysis_data['date'] == avg_date]
+                
+                if not avg_data.empty:
+                    strong_events = avg_data['is_strong_wind_event'].sum()
+                    event_percentage = (strong_events / len(avg_data)) * 100
+                    
+                    st.metric("Date", avg_date)
+                    st.metric("Average Wind", f"{best_avg_day['avg_wind']:.1f} mph")
+                    st.metric("Max Wind", f"{best_avg_day['max_wind']:.1f} mph")
+                    st.metric("Strong Wind Events", f"{strong_events} ({event_percentage:.1f}%)")
+                    
+                    # Wing foiling condition description
+                    avg_wind = best_avg_day['avg_wind']
+                    if avg_wind >= 20:
+                        pattern = "🌪️ **Strong Gear Day** - Use smaller wing/board for high wind conditions"
+                    elif avg_wind >= 15:
+                        pattern = "🪁 **Perfect Wing Foiling** - Ideal sustained winds for foiling"
+                    else:
+                        pattern = "🍃 **Too Light for Foiling** - Below 15 mph minimum"
+                    
+                    st.markdown(pattern)
+                    
+                    # Show wind speed distribution
+                    low_wind = len(avg_data[avg_data['wind_speed'] < 10])
+                    med_wind = len(avg_data[(avg_data['wind_speed'] >= 10) & (avg_data['wind_speed'] < 15)])
+                    high_wind = len(avg_data[avg_data['wind_speed'] >= 15])
+                    
+                    st.markdown("**Wind Speed Distribution:**")
+                    st.markdown(f"- 🍃 Light (< 10 mph): {low_wind} readings")
+                    st.markdown(f"- 💨 Moderate (10-15 mph): {med_wind} readings")
+                    st.markdown(f"- 🪁 Foiling+ (≥ 15 mph): {high_wind} readings")
             
             with col2:
-                export_type = st.selectbox("Data Type", [
-                    "All Data",
-                    "Morning Hours Only", 
-                    "Katabatic Events Only"
-                ])
+                st.markdown("### 📊 Most Consistent Foiling Day")
+                consistent_date = most_consistent_foiling.name
+                consistent_data = analysis_data[analysis_data['date'] == consistent_date]
+                
+                if not consistent_data.empty and consistent_date != avg_date:
+                    strong_events_consistent = consistent_data['is_strong_wind_event'].sum()
+                    event_percentage_consistent = (strong_events_consistent / len(consistent_data)) * 100
+                    
+                    st.metric("Date", consistent_date)
+                    st.metric("Average Wind", f"{most_consistent_foiling['avg_wind']:.1f} mph")
+                    st.metric("Max Wind", f"{most_consistent_foiling['max_wind']:.1f} mph")
+                    st.metric("Strong Wind Events", f"{strong_events_consistent} ({event_percentage_consistent:.1f}%)")
+                    
+                    # Wing foiling condition description
+                    avg_wind_consistent = most_consistent_foiling['avg_wind']
+                    if avg_wind_consistent >= 20:
+                        pattern_consistent = "🌪️ **Strong Gear Day** - Use smaller wing/board for high wind conditions"
+                    elif avg_wind_consistent >= 15:
+                        pattern_consistent = "🪁 **Perfect Wing Foiling** - Most consistent sustained winds"
+                    else:
+                        pattern_consistent = "🍃 **Too Light for Foiling** - Below 15 mph minimum"
+                    
+                    st.markdown(pattern_consistent)
+                    
+                    # Show wind speed distribution
+                    low_wind_consistent = len(consistent_data[consistent_data['wind_speed'] < 10])
+                    med_wind_consistent = len(consistent_data[(consistent_data['wind_speed'] >= 10) & (consistent_data['wind_speed'] < 15)])
+                    high_wind_consistent = len(consistent_data[consistent_data['wind_speed'] >= 15])
+                    
+                    st.markdown("**Wind Speed Distribution:**")
+                    st.markdown(f"- 🍃 Light (< 10 mph): {low_wind_consistent} readings")
+                    st.markdown(f"- 💨 Moderate (10-15 mph): {med_wind_consistent} readings")
+                    st.markdown(f"- 🪁 Foiling+ (≥ 15 mph): {high_wind_consistent} readings")
+                
+                elif consistent_date == avg_date:
+                    st.info("Same as best average wind day!")
             
-            if st.button("Generate Export"):
-                start_str = export_start.strftime('%Y-%m-%d')
-                end_str = export_end.strftime('%Y-%m-%d')
-                
-                # Get data based on selection
-                if export_type == "All Data":
-                    export_df = self.db.get_wind_data(start_str, end_str)
-                elif export_type == "Morning Hours Only":
-                    export_df = self.db.get_wind_data(start_str, end_str, morning_only=True)
-                else:  # Katabatic Events Only
-                    export_df = self.db.get_wind_data(start_str, end_str, katabatic_only=True)
-                
-                if not export_df.empty:
-                    # Format for export
-                    export_df['datetime_local'] = pd.to_datetime(export_df['datetime_local']).dt.strftime('%Y-%m-%d %H:%M:%S')
-                    
-                    # Convert to CSV
-                    csv = export_df.to_csv(index=False)
-                    
-                    # Download button
-                    filename = f"katabatic_wind_data_{start_str}_to_{end_str}_{export_type.lower().replace(' ', '_')}.csv"
-                    st.download_button(
-                        label="Download CSV",
-                        data=csv,
-                        file_name=filename,
-                        mime="text/csv"
-                    )
-                    
-                    st.success(f"Generated export with {len(export_df)} records")
-                    
-                    # Show preview
-                    st.subheader("Preview")
-                    st.dataframe(export_df.head(10))
-                    
+            # Overall insights
+            st.markdown("### 💡 Key Insights")
+            
+            # Calculate wing foiling condition statistics
+            total_days = len(daily_stats)
+            foiling_days = len(daily_stats[daily_stats['avg_wind'] >= 15])
+            strong_gear_days = len(daily_stats[daily_stats['avg_wind'] >= 20])
+            
+            insights = []
+            
+            if strong_gear_days > 0:
+                insights.append(f"🌪️ **{strong_gear_days} days** with strong gear conditions (20+ mph avg)")
+            
+            if foiling_days > 0:
+                foiling_percentage = (foiling_days / total_days) * 100
+                insights.append(f"🪁 **{foiling_days}/{total_days} days** were suitable for wing foiling (15+ mph avg) - {foiling_percentage:.0f}%")
+            else:
+                insights.append(f"❌ **No wing foiling days** - need 15+ mph average wind")
+            
+            # Find most consistent foiling day
+            if len(daily_stats) > 1:
+                foiling_candidates = daily_stats[daily_stats['avg_wind'] >= 15]
+                if not foiling_candidates.empty:
+                    # Find day with best consistency (highest ratio of avg to max)
+                    foiling_candidates = foiling_candidates.copy()
+                    foiling_candidates['consistency'] = foiling_candidates['avg_wind'] / foiling_candidates['max_wind']
+                    most_consistent = foiling_candidates.loc[foiling_candidates['consistency'].idxmax()]
+                    insights.append(f"📈 **Most consistent foiling day:** {most_consistent.name} (avg {most_consistent['avg_wind']:.1f} mph, max {most_consistent['max_wind']:.1f} mph)")
                 else:
-                    st.warning("No data found for the selected criteria")
+                    insights.append(f"📉 **No consistent foiling conditions** - all days below 15 mph average")
+            
+            # Wind direction analysis if we have the data
+            with self.db._get_connection() as conn:
+                direction_data = pd.read_sql_query('''
+                    SELECT AVG(wind_direction) as avg_direction
+                    FROM wind_data 
+                    WHERE is_strong_wind_event = 1
+                    AND wind_direction IS NOT NULL
+                ''', conn)
+                
+                if not direction_data.empty and pd.notna(direction_data.iloc[0]['avg_direction']):
+                    avg_dir = direction_data.iloc[0]['avg_direction']
+                    direction_name = self._get_direction_name(avg_dir)
+                    insights.append(f"🧭 **Strong winds typically from:** {direction_name} ({avg_dir:.0f}°)")
+            
+            for insight in insights:
+                st.markdown(insight)
+                
+            # Add trend analysis
+            if len(daily_stats) >= 3:
+                st.markdown("### 📈 Wind Trends")
+                
+                # Calculate 3-day moving average
+                daily_stats_sorted = daily_stats.sort_index()
+                daily_stats_sorted['avg_wind_ma3'] = daily_stats_sorted['avg_wind'].rolling(window=3, center=True).mean()
+                daily_stats_sorted['max_wind_ma3'] = daily_stats_sorted['max_wind'].rolling(window=3, center=True).mean()
+                
+                # Trend direction
+                recent_avg = daily_stats_sorted['avg_wind'].tail(3).mean()
+                earlier_avg = daily_stats_sorted['avg_wind'].head(3).mean()
+                
+                if recent_avg > earlier_avg + 1:
+                    trend = "📈 **Increasing** - Wind speeds have been trending upward"
+                elif recent_avg < earlier_avg - 1:
+                    trend = "📉 **Decreasing** - Wind speeds have been trending downward"
+                else:
+                    trend = "➡️ **Stable** - Wind speeds have been relatively consistent"
+                
+                st.markdown(trend)
+                
+                # Best consecutive days
+                daily_stats_sorted['strong_events'] = daily_stats_sorted.apply(
+                    lambda row: len(analysis_data[
+                        (analysis_data['date'] == row.name) & 
+                        (analysis_data['is_strong_wind_event'] == 1)
+                    ]), axis=1
+                )
+                
+                # Find consecutive strong wind days
+                consecutive_days = 0
+                max_consecutive = 0
+                for _, row in daily_stats_sorted.iterrows():
+                    if row['strong_events'] > 0:
+                        consecutive_days += 1
+                        max_consecutive = max(max_consecutive, consecutive_days)
+                    else:
+                        consecutive_days = 0
+                
+                if max_consecutive > 1:
+                    st.markdown(f"🔥 **Best streak:** {max_consecutive} consecutive days with strong winds")
+        
+        else:
+            st.info("No detailed data available for pattern analysis")
+    
+    def _get_direction_name(self, degrees):
+        """Convert wind direction degrees to compass direction name"""
+        directions = [
+            "North", "North-Northeast", "Northeast", "East-Northeast",
+            "East", "East-Southeast", "Southeast", "South-Southeast", 
+            "South", "South-Southwest", "Southwest", "West-Southwest",
+            "West", "West-Northwest", "Northwest", "North-Northwest"
+        ]
+        index = round(degrees / 22.5) % 16
+        return directions[index]
     
     def _collect_yesterday(self):
         """Collect data for yesterday"""
@@ -574,7 +844,7 @@ class KatabticDashboard:
 
 def main():
     """Main application entry point"""
-    dashboard = KatabticDashboard()
+    dashboard = WindAnalyzerDashboard()
     dashboard.run()
 
 if __name__ == "__main__":

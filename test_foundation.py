@@ -23,7 +23,7 @@ def test_imports():
         from timezone_utils import get_morrison_now
         print("✅ Timezone utils imported")
         
-        from analyzer import KatabticAnalyzer
+        from analyzer import WindAnalyzer
         print("✅ Analyzer module imported")
         
         from data_collector import EcowittCollector
@@ -85,7 +85,7 @@ def test_configuration():
     try:
         from config import ANALYSIS_CONFIG, DISPLAY_CONFIG, ECOWITT_CONFIG
         
-        print(f"✅ Katabatic threshold: {ANALYSIS_CONFIG['katabatic_threshold_mph']} mph")
+        print(f"✅ Wind threshold: {ANALYSIS_CONFIG['wind_threshold_mph']} mph")
         print(f"✅ Morning hours: {ANALYSIS_CONFIG['morning_start_hour']}-{ANALYSIS_CONFIG['morning_end_hour']}")
         print(f"✅ Chart height: {DISPLAY_CONFIG['chart_height']}")
         

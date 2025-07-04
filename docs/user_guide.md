@@ -78,11 +78,11 @@ Katabatic winds are downslope winds that occur when cold, dense air flows down m
 
 #### Visual Analysis
 - **Time Series Charts** - See wind speed patterns over time
-- **Event Highlighting** - Katabatic events are marked with red stars
+- **Event Highlighting** - Strong wind events are marked with red stars
 - **Daily Maximums** - Bar charts showing peak morning winds
 
 #### Statistical Analysis
-- **Event Frequency** - Count of katabatic events per period
+- **Event Frequency** - Count of strong wind events per period
 - **Wind Speed Trends** - Track changes in wind patterns
 - **Day-of-Week Patterns** - Identify weekly patterns
 
@@ -129,7 +129,7 @@ Katabatic winds are downslope winds that occur when cold, dense air flows down m
 ### Getting Help
 
 1. **Check the Logs**
-   - Logs are stored in `./data/logs/katabatic_analyzer.log`
+   - Logs are stored in `./data/logs/wind_analyzer.log`
    - Contains detailed error information
 
 2. **Validate Your Setup**
@@ -147,6 +147,24 @@ Katabatic winds are downslope winds that occur when cold, dense air flows down m
    python reset_database.py
    ```
    This will recreate the database with the latest schema.
+
+5. **Analyze Katabatic Detection** (if events seem wrong)
+   ```bash
+   python analyze_wind_events.py
+   ```
+   Shows detailed breakdown of what's being detected as strong wind events.
+
+6. **Export Data Summary** (for sharing data without screenshots)
+   ```bash
+   python export_summary.py
+   ```
+   Creates text summaries you can copy/paste to share wind data.
+
+7. **Test Chart Data** (if charts don't match expectations)
+   ```bash
+   python test_charts.py
+   ```
+   Shows exactly what data the dashboard charts are using.
 
 ## Data Management
 
@@ -200,7 +218,7 @@ The system is designed specifically for Morrison, CO (America/Denver timezone). 
 ### Daily Usage
 1. **Morning Routine** - Click "Collect Yesterday" each morning
 2. **Weekly Check** - Use "Fill Missing Days" to catch any gaps
-3. **Monitor Events** - Check the katabatic events summary regularly
+3. **Monitor Events** - Check the strong wind events summary regularly
 
 ### Data Collection Strategy
 - Collect data daily rather than in large batches

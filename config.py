@@ -15,7 +15,7 @@ ECOWITT_CONFIG = {
     'base_url': os.getenv('API_BASE_URL', 'https://api.ecowitt.net/api/v3'),
     'timeout': int(os.getenv('API_TIMEOUT_SECONDS', '30')),
     'cycle_type': '5min',  # 5-minute resolution for recent data
-    'call_back': 'outdoor',  # Get outdoor weather data group
+    'call_back': 'outdoor,wind',  # Get both outdoor and wind data groups
     'wind_speed_unitid': 9,  # mph
     'temp_unitid': 2,        # Fahrenheit
     'pressure_unitid': 4,    # inHg
@@ -34,11 +34,11 @@ TIMEZONE_CONFIG = {
 
 # Analysis Configuration
 ANALYSIS_CONFIG = {
-    'katabatic_threshold_mph': 15,
-    'morning_start_hour': 6,  # 6:00 AM
-    'morning_end_hour': 8,    # 8:00 AM (exclusive)
-    'max_wind_speed_mph': 200,  # Validation threshold
-    'min_wind_speed_mph': 0,    # Validation threshold
+    'wind_threshold_mph': 15,    # Wind speed threshold for strong wind events
+    'morning_start_hour': 6,     # 6:00 AM
+    'morning_end_hour': 8,       # 8:00 AM (exclusive)
+    'max_wind_speed_mph': 200,   # Validation threshold
+    'min_wind_speed_mph': 0,     # Validation threshold
 }
 
 # Display Configuration
@@ -54,7 +54,7 @@ DISPLAY_CONFIG = {
 LOGGING_CONFIG = {
     'level': os.getenv('LOG_LEVEL', 'INFO'),
     'format': '%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    'file_path': './data/logs/katabatic_analyzer.log',
+    'file_path': './data/logs/wind_analyzer.log',
 }
 
 # Validation function
