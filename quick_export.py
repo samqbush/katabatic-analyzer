@@ -15,6 +15,7 @@ def main():
         
         # Use defaults for quick export
         print("📊 Exporting last 14 days of data for debugging...")
+        print("📁 Output will go to: ./debug_exports (git-ignored)")
         output_path, export_prefix = export_debug_data()
         
         print(f"\n✅ Export complete! Files saved to: {output_path}")
@@ -25,8 +26,10 @@ def main():
         for file_path in Path(output_path).glob(f"{export_prefix}*"):
             print(f"   • {file_path.name}")
         
-        print(f"\n💡 Tip: You can also run with custom options:")
-        print(f"   python export_debug_data.py --days 30 --output-dir ./my_exports")
+        print(f"\n💡 Advanced options:")
+        print(f"   python export_debug_data.py --days 30 --clean --zip")
+        print(f"   python export_debug_data.py --help")
+        print(f"\n🧹 To clean up: rm -rf debug_exports")
         
     except ImportError as e:
         print(f"❌ Import error: {e}")

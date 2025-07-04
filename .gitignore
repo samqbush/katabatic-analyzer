@@ -86,6 +86,11 @@ morning_wind_data.csv
 wind_summary.txt
 export_*.csv
 
+# Debug exports (can be shared for support)
+debug_exports/
+*.debug_export*
+debug_export_*.zip
+
 # Development scripts (temporary)
 analyze_wind_events.py
 diagnose_*.py

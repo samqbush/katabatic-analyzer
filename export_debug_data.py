@@ -39,6 +39,8 @@ def export_debug_data(output_dir=None, days_back=14):
     
     print(f"🔧 Exporting debug data to {output_path}")
     print(f"📅 Including last {days_back} days of data")
+    print(f"📁 Files will be prefixed with: {export_prefix}")
+    print(f"💡 Note: debug_exports/ folder is git-ignored for easy cleanup")
     
     # Initialize database and analyzer
     db = WindDatabase()
@@ -70,18 +72,18 @@ def export_debug_data(output_dir=None, days_back=14):
     print(f"✅ Config exported: {config_file}")
     
     # 2. Export all raw wind measurements
-    all_data = db.get_wind_data(start_date_str, end_date_str)
+    all_data_df = db.get_wind_data(start_date_str, end_date_str)
     
     raw_data_file = output_path / f"{export_prefix}_raw_measurements.csv"
-    if all_data:
-        with open(raw_data_file, 'w', newline='') as f:
-            if all_data:
-                writer = csv.DictWriter(f, fieldnames=all_data[0].keys())
-                writer.writeheader()
-                writer.writerows(all_data)
-        print(f"✅ Raw data exported: {raw_data_file} ({len(all_data)} records)")
+    if not all_data_df.empty:
+        all_data_df.to_csv(raw_data_file, index=False)
+        print(f"✅ Raw data exported: {raw_data_file} ({len(all_data_df)} records)")
+        
+        # Convert to list of dicts for filtering operations
+        all_data = all_data_df.to_dict('records')
     else:
         print("⚠️  No raw data found for date range")
+        all_data = []
     
     # 3. Export morning hours data only
     morning_data = [record for record in all_data if record.get('is_morning_hours')]
@@ -108,7 +110,26 @@ def export_debug_data(output_dir=None, days_back=14):
         print("⚠️  No strong wind events found")
     
     # 5. Export daily summaries
-    daily_summaries = analyzer.get_daily_morning_summary(start_date_str, end_date_str)
+    daily_summaries = None
+    if not all_data_df.empty:
+        # Filter to morning hours only for daily summary
+        morning_df = all_data_df[all_data_df['is_morning_hours'] == 1]
+        
+        if not morning_df.empty:
+            # Calculate daily statistics like the dashboard does
+            daily_stats = morning_df.groupby('date').agg({
+                'wind_speed': ['max', 'mean', 'count']
+            }).round(1)
+            daily_stats.columns = ['max_wind', 'avg_wind', 'count']
+            daily_stats = daily_stats.reset_index()
+            
+            # Add foiling condition categories
+            daily_stats['foiling_condition'] = daily_stats['avg_wind'].apply(
+                lambda x: 'Strong Gear Day' if x >= 20 else 'Perfect Foiling' if x >= 15 else 'Too Light'
+            )
+            
+            daily_summaries = daily_stats.to_dict('records')
+    
     daily_summary_file = output_path / f"{export_prefix}_daily_summaries.csv"
     if daily_summaries:
         with open(daily_summary_file, 'w', newline='') as f:
@@ -225,20 +246,46 @@ def export_debug_data(output_dir=None, days_back=14):
     print(f"   • Morning measurements: {len(morning_data)}")
     print(f"   • Strong wind events: {len(strong_wind_data)}")
     print(f"   • Days with data: {len([m for m in quality_metrics if m['has_data']])}/{days_back}")
+    print(f"\n💡 To clean up: rm -rf {output_path}")
+    print(f"📎 To share: zip -r debug_export.zip {output_path}")
     
     return output_path, export_prefix
 
 if __name__ == "__main__":
     import argparse
+    import shutil
     
     parser = argparse.ArgumentParser(description="Export comprehensive debug data")
     parser.add_argument("--output-dir", "-o", help="Output directory (default: ./debug_exports)")
     parser.add_argument("--days", "-d", type=int, default=14, help="Number of days to export (default: 14)")
+    parser.add_argument("--clean", action="store_true", help="Clean up old debug exports first")
+    parser.add_argument("--zip", action="store_true", help="Create a zip file of the export")
     
     args = parser.parse_args()
     
+    # Clean up old exports if requested
+    if args.clean:
+        output_dir = args.output_dir or "./debug_exports"
+        if Path(output_dir).exists():
+            print(f"🧹 Cleaning up old exports in {output_dir}")
+            shutil.rmtree(output_dir)
+    
     try:
-        export_debug_data(args.output_dir, args.days)
+        output_path, export_prefix = export_debug_data(args.output_dir, args.days)
+        
+        # Create zip file if requested
+        if args.zip:
+            import zipfile
+            zip_name = f"{export_prefix}.zip"
+            print(f"\n📦 Creating zip file: {zip_name}")
+            
+            with zipfile.ZipFile(zip_name, 'w', zipfile.ZIP_DEFLATED) as zipf:
+                for file_path in Path(output_path).glob(f"{export_prefix}*"):
+                    zipf.write(file_path, file_path.name)
+            
+            print(f"✅ Zip file created: {zip_name}")
+            print(f"📎 Ready to share: {zip_name}")
+    
     except Exception as e:
         print(f"❌ Export failed: {e}")
         raise
