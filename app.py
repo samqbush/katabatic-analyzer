@@ -305,6 +305,24 @@ class WindAnalyzerDashboard:
                     st.success(f"Export ready! {len(export_df)} records")
                 else:
                     st.warning("No data found for the selected criteria")
+            
+            # Debug Export Info
+            st.markdown("---")
+            st.markdown("#### 🔧 Debug Export (For Support & Analysis)")
+            st.info("""
+            **For comprehensive debugging exports, use the command line:**
+            
+            ```bash
+            # Quick 14-day export
+            python quick_export.py
+            
+            # Custom export
+            python export_debug_data.py --days 30
+            ```
+            
+            This creates 8 files with complete system data perfect for debugging support.
+            """)
+                    
     
     def _render_key_metrics(self):
         """Render key metrics and summary cards"""

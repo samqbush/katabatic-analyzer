@@ -32,7 +32,7 @@ streamlit run app.py
 - **Wing foiling condition detection** based on sustained winds
 - **Interactive charts** showing time series and daily patterns
 - **Gear recommendations** for different wind conditions
-- **Export functionality** for detailed analysis
+- **Export functionality** for detailed analysis and debugging support
 - **Morrison timezone handling** for accurate morning hours
 
 ## 📊 **Dashboard Sections**
@@ -127,6 +127,39 @@ The dashboard provides several data collection options:
 2. **Fill Missing Days**: Automatically collect data for any missing days in the last week
 3. **Custom Date Range**: Collect data for a specific date range
 
+### Debug Data Export
+
+For troubleshooting and analysis support, the dashboard includes comprehensive debug export tools:
+
+#### Dashboard Export
+Use the **"Export Data"** tab in the dashboard for:
+- **Quick Export**: Standard CSV exports with date ranges and filters
+- **Debug Export**: Comprehensive multi-file export including:
+  - Raw measurements, morning data, and strong wind events
+  - Daily summaries and data quality metrics
+  - System configuration and database statistics
+
+#### Command Line Export
+```bash
+# Quick 14-day debug export
+python quick_export.py
+
+# Custom debug export with options
+python export_debug_data.py --days 30 --output-dir ./debug_exports
+```
+
+The debug export creates 8 files with complete system state for analysis:
+- `*_raw_measurements.csv` - All wind measurements
+- `*_morning_hours.csv` - 6-8am data only
+- `*_strong_wind_events.csv` - Events ≥15mph during morning hours  
+- `*_daily_summaries.csv` - Daily statistics and foiling conditions
+- `*_data_quality.csv` - Data coverage and gap analysis
+- `*_config.json` - System configuration and analysis settings
+- `*_database_stats.json` - Database schema and statistics
+- `*_summary.json` - Export overview and data counts
+
+💡 **Perfect for sharing with support or detailed offline analysis!**
+
 ### Dashboard Features
 
 - **Data Collection Panel**: One-click data collection with progress indicators
@@ -134,7 +167,7 @@ The dashboard provides several data collection options:
 - **Key Metrics**: Summary of strong wind events, strongest winds, and recent activity
 - **Interactive Charts**: Time series plots of morning wind speeds with strong wind event highlights
 - **Data Tables**: Detailed views of strong wind events, recent measurements, and daily summaries
-- **Export Functionality**: Download data as CSV files with customizable filters
+- **Export Functionality**: Download data as CSV files with customizable filters, plus comprehensive debug exports for analysis support
 
 ### Analysis Features
 
