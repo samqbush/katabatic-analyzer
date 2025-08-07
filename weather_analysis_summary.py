@@ -8,13 +8,11 @@ import sqlite3
 from datetime import datetime, timedelta
 import json
 from config import DATABASE_PATH
-from weather_collector import WeatherDataCollector
 import os
 
 class WeatherAnalysisSummary:
     def __init__(self):
         self.db_path = DATABASE_PATH
-        self.collector = WeatherDataCollector(os.getenv('VISUAL_CROSSING_API_KEY'))
     
     def get_current_analysis_summary(self):
         """Get comprehensive weather analysis summary for dashboard"""
