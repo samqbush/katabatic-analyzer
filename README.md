@@ -29,6 +29,7 @@ streamlit run app.py
 ## 🚀 **Features**
 
 - **Real-time wind analysis** with 5-minute data resolution
+- **Automatic data collection** for today's data when accessed after 8am
 - **Wing foiling condition detection** based on sustained winds
 - **Interactive charts** showing time series and daily patterns
 - **Gear recommendations** for different wind conditions
@@ -49,6 +50,7 @@ Built specifically for wing foiling enthusiasts who need reliable morning wind a
 ## Features
 
 - 📊 **Data Collection**: Retrieve wind history from Ecowitt API with 5-minute resolution
+- 🔄 **Automatic Collection**: Today's data collected automatically when accessed after 8am Morrison time
 - 🌪️ **Katabatic Detection**: Identify wind speeds >15mph between 6-8am local time
 - 📈 **Interactive Dashboard**: Visual representation of wind patterns and events
 - 🗄️ **Local Storage**: SQLite database for historical data
@@ -123,9 +125,12 @@ Open http://localhost:8501 in your browser.
 
 The dashboard provides several data collection options:
 
-1. **Collect Yesterday**: Get data for the previous day
-2. **Fill Missing Days**: Automatically collect data for any missing days in the last week
-3. **Custom Date Range**: Collect data for a specific date range
+1. **Collect Today**: Get data for the current day (only available after 8am Morrison time)
+2. **Collect Yesterday**: Get data for the previous day
+3. **Fill Missing Days**: Automatically collect data for any missing days in the last week
+4. **Custom Date Range**: Collect data for a specific date range
+
+**Automatic Collection**: When you open the dashboard after 8am Morrison time, the system will automatically check if today's data is available and collect it if needed. This ensures you always have current data for wind analysis.
 
 ### Debug Data Export
 
@@ -162,6 +167,7 @@ The debug export creates 8 files with complete system state for analysis:
 
 ### Dashboard Features
 
+- **Automatic Data Collection**: Today's data is automatically collected when accessing the dashboard after 8am Morrison time
 - **Data Collection Panel**: One-click data collection with progress indicators
 - **Data Status**: Visual calendar showing available data for the last 7 days with gap detection
 - **Key Metrics**: Summary of strong wind events, strongest winds, and recent activity

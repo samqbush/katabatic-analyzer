@@ -10,6 +10,7 @@ from typing import Dict, List, Tuple, Optional
 
 from config import ANALYSIS_CONFIG
 from database import WindDatabase
+from session_analyzer import WindSessionAnalyzer
 from timezone_utils import get_morrison_now, get_date_string
 
 # Set up logging
@@ -27,6 +28,7 @@ class WindAnalyzer:
             database (WindDatabase): Database instance for data access
         """
         self.db = database or WindDatabase()
+        self.session_analyzer = WindSessionAnalyzer(self.db)
         self.threshold_mph = ANALYSIS_CONFIG['wind_threshold_mph']
         self.morning_start = ANALYSIS_CONFIG['morning_start_hour']
         self.morning_end = ANALYSIS_CONFIG['morning_end_hour']
@@ -308,3 +310,66 @@ class WindAnalyzer:
                 'analysis_days': days
             }
         }
+    
+    def analyze_sessions_for_date(self, date: str) -> List[Dict]:
+        """
+        Analyze wind sessions for a specific date
+        
+        Args:
+            date (str): Date in YYYY-MM-DD format
+            
+        Returns:
+            List[Dict]: Detected wind sessions
+        """
+        sessions = self.session_analyzer.detect_sessions(date)
+        
+        # Save sessions to database
+        if sessions:
+            self.db.insert_wind_sessions(sessions)
+            logger.info(f"Saved {len(sessions)} sessions for {date}")
+        
+        return sessions
+    
+    def get_session_summary(self, days: int = 7) -> Dict:
+        """
+        Get session summary for recent days
+        
+        Args:
+            days (int): Number of recent days to analyze
+            
+        Returns:
+            Dict: Session summary statistics
+        """
+        return self.db.get_session_summary(days)
+    
+    def get_recent_sessions(self, limit: int = 10) -> pd.DataFrame:
+        """
+        Get recent wind sessions
+        
+        Args:
+            limit (int): Maximum number of sessions to return
+            
+        Returns:
+            pd.DataFrame: Recent wind sessions
+        """
+        end_date = get_date_string(get_morrison_now())
+        start_date = get_date_string(get_morrison_now() - timedelta(days=30))
+        
+        return self.db.get_wind_sessions(
+            start_date=start_date,
+            end_date=end_date,
+            limit=limit
+        )
+    
+    def get_sessions_for_date_range(self, start_date: str, end_date: str) -> pd.DataFrame:
+        """
+        Get wind sessions for a date range
+        
+        Args:
+            start_date (str): Start date (YYYY-MM-DD)
+            end_date (str): End date (YYYY-MM-DD)
+            
+        Returns:
+            pd.DataFrame: Wind sessions in the date range
+        """
+        return self.db.get_wind_sessions(start_date=start_date, end_date=end_date)

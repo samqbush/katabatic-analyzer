@@ -59,6 +59,26 @@ class WindDatabase:
                 )
             ''')
             
+            # Create wind sessions table for sustained wind period analysis
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS wind_sessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    date TEXT NOT NULL,
+                    start_time TEXT NOT NULL,
+                    end_time TEXT NOT NULL,
+                    duration_minutes INTEGER NOT NULL,
+                    avg_speed REAL NOT NULL,
+                    max_speed REAL NOT NULL,
+                    min_speed REAL NOT NULL,
+                    consistency_score REAL NOT NULL,
+                    quality_rating TEXT NOT NULL,
+                    session_type TEXT NOT NULL,
+                    gear_recommendation TEXT,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(date, start_time, end_time) ON CONFLICT REPLACE
+                )
+            ''')
+            
             # Check if time column exists and add it if missing (migration)
             cursor = conn.cursor()
             cursor.execute("PRAGMA table_info(wind_data)")
@@ -103,6 +123,12 @@ class WindDatabase:
             conn.execute('CREATE INDEX IF NOT EXISTS idx_morning_hours ON wind_data(is_morning_hours)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_strong_wind_events ON wind_data(is_strong_wind_event)')
             
+            # Create indexes for wind_sessions table
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_sessions_date ON wind_sessions(date)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_sessions_quality ON wind_sessions(quality_rating)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_sessions_duration ON wind_sessions(duration_minutes)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_sessions_speed ON wind_sessions(avg_speed)')
+            
             conn.commit()
             logger.info(f"Database initialized at {self.db_path}")
     
@@ -125,18 +151,18 @@ class WindDatabase:
             
         with self._get_connection() as conn:
             cursor = conn.cursor()
+            inserted_count = 0
+            updated_count = 0
             
             for record in wind_records:
-                # Validate required fields
-                if not all(key in record for key in ['datetime_utc', 'datetime_local', 'date']):
-                    logger.warning(f"Skipping record with missing required fields: {record}")
-                    continue
-                
                 # Extract time from datetime_local
-                try:
-                    dt_local = datetime.fromisoformat(record['datetime_local'].replace('Z', '+00:00'))
-                    time_str = dt_local.strftime('%H:%M:%S')
-                except:
+                if 'datetime_local' in record:
+                    try:
+                        dt = datetime.fromisoformat(record['datetime_local'].replace('Z', ''))
+                        time_str = dt.strftime('%H:%M:%S')
+                    except:
+                        time_str = "00:00:00"
+                else:
                     time_str = "00:00:00"
                 
                 # Calculate derived fields
@@ -145,6 +171,12 @@ class WindDatabase:
                 is_strong_wind = (is_morning and 
                                wind_speed and 
                                wind_speed > ANALYSIS_CONFIG['wind_threshold_mph'])
+                
+                # Check if record already exists
+                cursor.execute('''
+                    SELECT COUNT(*) FROM wind_data WHERE datetime_local = ?
+                ''', (record['datetime_local'],))
+                exists = cursor.fetchone()[0] > 0
                 
                 cursor.execute('''
                     INSERT OR REPLACE INTO wind_data 
@@ -166,11 +198,16 @@ class WindDatabase:
                     1 if is_strong_wind else 0,
                     datetime.now().isoformat()
                 ))
+                
+                if exists:
+                    updated_count += 1
+                else:
+                    inserted_count += 1
             
             conn.commit()
-            rows_affected = cursor.rowcount
-            logger.info(f"Inserted {rows_affected} wind data records")
-            return rows_affected
+            total_processed = inserted_count + updated_count
+            logger.info(f"Processed {total_processed} wind data records ({inserted_count} new, {updated_count} updated)")
+            return total_processed
     
     def get_wind_data(self, start_date: str = None, end_date: str = None, 
                      morning_only: bool = False, katabatic_only: bool = False) -> pd.DataFrame:
@@ -210,6 +247,18 @@ class WindDatabase:
             
         logger.info(f"Retrieved {len(df)} wind data records")
         return df
+    
+    def get_measurements_for_date(self, date: str) -> pd.DataFrame:
+        """
+        Get all measurements for a specific date
+        
+        Args:
+            date (str): Date in YYYY-MM-DD format
+            
+        Returns:
+            pd.DataFrame: Wind measurements for the specified date
+        """
+        return self.get_wind_data(start_date=date, end_date=date)
     
     def get_missing_dates(self, start_date: str, end_date: str) -> List[str]:
         """
@@ -325,6 +374,209 @@ class WindDatabase:
             df = pd.read_sql_query(query, conn, params=[limit])
         
         logger.info(f"Retrieved {len(df)} recent strong wind events")
+        return df
+    
+    def insert_wind_sessions(self, sessions: List[Dict]) -> int:
+        """
+        Insert wind session records into database
+        
+        Args:
+            sessions (List[Dict]): List of wind session dictionaries
+            
+        Returns:
+            int: Number of sessions inserted
+        """
+        if not sessions:
+            return 0
+            
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            inserted_count = 0
+            updated_count = 0
+            
+            for session in sessions:
+                # Check if session already exists
+                cursor.execute('''
+                    SELECT COUNT(*) FROM wind_sessions 
+                    WHERE date = ? AND start_time = ? AND end_time = ?
+                ''', (session['date'], session['start_time'], session['end_time']))
+                exists = cursor.fetchone()[0] > 0
+                
+                cursor.execute('''
+                    INSERT OR REPLACE INTO wind_sessions 
+                    (date, start_time, end_time, duration_minutes, avg_speed, max_speed, min_speed,
+                     consistency_score, quality_rating, session_type, gear_recommendation, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''', (
+                    session['date'],
+                    session['start_time'],
+                    session['end_time'],
+                    session['duration_minutes'],
+                    session['avg_speed'],
+                    session['max_speed'],
+                    session['min_speed'],
+                    session['consistency_score'],
+                    session['quality_rating'],
+                    session['session_type'],
+                    session['gear_recommendation'],
+                    datetime.now().isoformat()
+                ))
+                
+                if exists:
+                    updated_count += 1
+                else:
+                    inserted_count += 1
+            
+            conn.commit()
+            total_processed = inserted_count + updated_count
+            logger.info(f"Processed {total_processed} wind sessions ({inserted_count} new, {updated_count} updated)")
+            return total_processed
+    
+    def get_wind_sessions(self, start_date: str = None, end_date: str = None, 
+                         quality_filter: str = None, limit: int = None) -> pd.DataFrame:
+        """
+        Retrieve wind sessions from database
+        
+        Args:
+            start_date (str): Start date (YYYY-MM-DD format)
+            end_date (str): End date (YYYY-MM-DD format)
+            quality_filter (str): Filter by quality rating (epic, excellent, good, marginal)
+            limit (int): Maximum number of sessions to return
+            
+        Returns:
+            pd.DataFrame: Wind sessions data
+        """
+        query = "SELECT * FROM wind_sessions WHERE 1=1"
+        params = []
+        
+        if start_date:
+            query += " AND date >= ?"
+            params.append(start_date)
+            
+        if end_date:
+            query += " AND date <= ?"
+            params.append(end_date)
+            
+        if quality_filter:
+            query += " AND quality_rating = ?"
+            params.append(quality_filter)
+            
+        query += " ORDER BY date DESC, start_time DESC"
+        
+        if limit:
+            query += " LIMIT ?"
+            params.append(limit)
+        
+        with self._get_connection() as conn:
+            df = pd.read_sql_query(query, conn, params=params)
+            
+        logger.info(f"Retrieved {len(df)} wind sessions")
+        return df
+    
+    def get_session_summary(self, days: int = 7) -> Dict:
+        """
+        Get summary statistics for recent sessions
+        
+        Args:
+            days (int): Number of recent days to analyze
+            
+        Returns:
+            Dict: Session summary statistics
+        """
+        end_date = get_date_string(get_morrison_now())
+        start_date = get_date_string(get_morrison_now() - timedelta(days=days))
+        
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            
+            # Total sessions
+            cursor.execute('''
+                SELECT COUNT(*) FROM wind_sessions 
+                WHERE date BETWEEN ? AND ?
+            ''', (start_date, end_date))
+            total_sessions = cursor.fetchone()[0]
+            
+            # Total session time
+            cursor.execute('''
+                SELECT SUM(duration_minutes) FROM wind_sessions 
+                WHERE date BETWEEN ? AND ?
+            ''', (start_date, end_date))
+            total_time = cursor.fetchone()[0] or 0
+            
+            # Average session metrics
+            cursor.execute('''
+                SELECT AVG(duration_minutes), AVG(avg_speed) FROM wind_sessions 
+                WHERE date BETWEEN ? AND ?
+            ''', (start_date, end_date))
+            avg_results = cursor.fetchone()
+            avg_duration = avg_results[0] or 0
+            avg_speed = avg_results[1] or 0
+            
+            # Quality breakdown
+            cursor.execute('''
+                SELECT quality_rating, COUNT(*) FROM wind_sessions 
+                WHERE date BETWEEN ? AND ?
+                GROUP BY quality_rating
+            ''', (start_date, end_date))
+            quality_breakdown = dict(cursor.fetchall())
+            
+            # Best session
+            cursor.execute('''
+                SELECT * FROM wind_sessions 
+                WHERE date BETWEEN ? AND ?
+                ORDER BY (duration_minutes * avg_speed) DESC
+                LIMIT 1
+            ''', (start_date, end_date))
+            best_session_row = cursor.fetchone()
+            
+            best_session = None
+            if best_session_row:
+                columns = [desc[0] for desc in cursor.description]
+                best_session = dict(zip(columns, best_session_row))
+        
+        return {
+            'total_sessions': total_sessions,
+            'total_session_time': total_time,
+            'avg_session_duration': round(avg_duration, 1) if avg_duration else 0,
+            'avg_session_speed': round(avg_speed, 1) if avg_speed else 0,
+            'best_session': best_session,
+            'quality_breakdown': quality_breakdown
+        }
+    
+    def get_best_sessions(self, limit: int = 10, days: int = 30) -> pd.DataFrame:
+        """
+        Get best wind sessions based on quality and duration
+        
+        Args:
+            limit (int): Maximum number of sessions to return
+            days (int): Number of recent days to consider
+            
+        Returns:
+            pd.DataFrame: Best wind sessions
+        """
+        end_date = get_date_string(get_morrison_now())
+        start_date = get_date_string(get_morrison_now() - timedelta(days=days))
+        
+        query = '''
+            SELECT * FROM wind_sessions 
+            WHERE date BETWEEN ? AND ?
+            ORDER BY 
+                CASE quality_rating 
+                    WHEN 'epic' THEN 4
+                    WHEN 'excellent' THEN 3
+                    WHEN 'good' THEN 2
+                    WHEN 'marginal' THEN 1
+                    ELSE 0
+                END DESC,
+                duration_minutes DESC,
+                avg_speed DESC
+            LIMIT ?
+        '''
+        
+        with self._get_connection() as conn:
+            df = pd.read_sql_query(query, conn, params=[start_date, end_date, limit])
+            
+        logger.info(f"Retrieved {len(df)} best wind sessions")
         return df
     
     def close(self):

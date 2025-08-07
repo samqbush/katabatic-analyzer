@@ -70,6 +70,49 @@ class WindAnalyzerDashboard:
             st.error(f"Configuration error: {e}")
             self.config_valid = False
     
+    def _should_collect_today(self):
+        """
+        Check if today's data should be automatically collected
+        Returns True if current Morrison time is after 8am and today's data is missing
+        """
+        from config import ANALYSIS_CONFIG
+        
+        morrison_now = get_morrison_now()
+        
+        # Check if it's after 8am in Morrison
+        if morrison_now.hour < ANALYSIS_CONFIG['morning_end_hour']:
+            return False
+        
+        # Check if we already have data for today
+        today_str = get_date_string(morrison_now)
+        today_data = self.db.get_measurements_for_date(today_str)
+        
+        # If we have no data, collect
+        # Don't auto-collect if we already have some data to avoid repeated collections
+        return len(today_data) == 0
+    
+    def _check_and_collect_today(self):
+        """Check if today's data should be collected and collect it automatically"""
+        if not self.config_valid:
+            return
+            
+        try:
+            if self._should_collect_today():
+                morrison_now = get_morrison_now()
+                st.info(f"🔄 Automatically collecting today's data (current time: {morrison_now.strftime('%I:%M %p')})")
+                
+                # Use session state to prevent repeated auto-collection
+                if 'auto_collected_today' not in st.session_state:
+                    st.session_state.auto_collected_today = set()
+                
+                today_str = get_date_string(morrison_now)
+                if today_str not in st.session_state.auto_collected_today:
+                    self._collect_today()
+                    st.session_state.auto_collected_today.add(today_str)
+                    
+        except Exception as e:
+            logger.error(f"Error in automatic collection check: {e}")
+    
     def run(self):
         """Run the main dashboard"""
         # Header
@@ -80,6 +123,9 @@ class WindAnalyzerDashboard:
             st.error("Please check your configuration and API credentials in the .env file")
             return
         
+        # Check for automatic data collection
+        self._check_and_collect_today()
+        
         # Sidebar for configuration and controls
         self._render_sidebar()
         
@@ -89,6 +135,15 @@ class WindAnalyzerDashboard:
     def _render_sidebar(self):
         """Render sidebar with controls and configuration"""
         st.sidebar.header("Data Collection")
+        
+        # Today's data collection (only show after 8am)
+        morrison_now = get_morrison_now()
+        from config import ANALYSIS_CONFIG
+        
+        if morrison_now.hour >= ANALYSIS_CONFIG['morning_end_hour']:
+            if st.sidebar.button("Collect Today", type="secondary"):
+                self._collect_today()
+            st.sidebar.markdown("---")
         
         # Quick collection buttons
         col1, col2 = st.sidebar.columns(2)
@@ -152,13 +207,14 @@ class WindAnalyzerDashboard:
         """Render data availability status for recent days"""
         st.subheader("📊 Data Status (Last 7 Days)")
         
-        # Get data summary
+        # Get data summary - include today
         summary = self.db.get_data_summary(days=7)
         
         # Display as columns for each day
         cols = st.columns(7)
         
-        end_date = get_morrison_now().date() - timedelta(days=1)
+        # Show last 7 days including today
+        end_date = get_morrison_now().date()
         
         for i, col in enumerate(cols):
             date = end_date - timedelta(days=6-i)
@@ -184,30 +240,47 @@ class WindAnalyzerDashboard:
         st.subheader("📋 Recent Data")
         
         # Tabs for different data views
-        tab1, tab2, tab3, tab4 = st.tabs(["Strong Wind Events", "Recent Measurements", "Daily Summary", "Export Data"])
+        tab1, tab2, tab3, tab4 = st.tabs(["Wind Sessions", "Recent Measurements", "Daily Summary", "Export Data"])
         
         with tab1:
-            # Show strong wind events
-            events_df = self.db.get_strong_wind_events(50)
-            if not events_df.empty:
-                # Add a flag column for display
-                events_df = events_df.copy()
-                events_df['Strong Wind Event'] = '🌪️'
+            # Show wind sessions
+            sessions_df = self.analyzer.get_recent_sessions(limit=20)
+            if not sessions_df.empty:
+                # Process sessions for display
+                sessions_display = sessions_df.copy()
+                
+                # Add quality emoji
+                quality_emojis = {'epic': '🔥', 'excellent': '⭐', 'good': '✅', 'marginal': '⚠️'}
+                sessions_display['Quality'] = sessions_display['quality_rating'].map(quality_emojis) + ' ' + sessions_display['quality_rating'].str.title()
+                
+                # Format time range
+                sessions_display['Time Range'] = sessions_display['start_time'] + ' - ' + sessions_display['end_time']
+                
+                # Format duration
+                sessions_display['Duration'] = sessions_display['duration_minutes'].astype(str) + ' min'
+                
+                # Format speed range
+                sessions_display['Speed Range'] = (sessions_display['min_speed'].round(1).astype(str) + '-' + 
+                                                 sessions_display['max_speed'].round(1).astype(str) + ' mph')
                 
                 st.dataframe(
-                    events_df,
+                    sessions_display,
                     column_config={
-                        'datetime_local': st.column_config.DatetimeColumn('Date/Time', format="M/D/YY h:mm A"),
-                        'wind_speed': st.column_config.NumberColumn('Wind Speed (mph)', format="%.1f"),
-                        'wind_gust': st.column_config.NumberColumn('Wind Gust (mph)', format="%.1f"),
-                        'wind_direction': st.column_config.NumberColumn('Direction (°)', format="%d"),
-                        'Strong Wind Event': st.column_config.TextColumn('Event', width="small")
+                        'date': st.column_config.DateColumn('Date', format="M/D/YY"),
+                        'Time Range': st.column_config.TextColumn('Time Range', width="medium"),
+                        'Duration': st.column_config.TextColumn('Duration', width="small"),
+                        'avg_speed': st.column_config.NumberColumn('Avg Speed (mph)', format="%.1f"),
+                        'Speed Range': st.column_config.TextColumn('Speed Range', width="medium"),
+                        'Quality': st.column_config.TextColumn('Quality', width="medium"),
+                        'gear_recommendation': st.column_config.TextColumn('Gear Rec', width="large"),
+                        'session_type': st.column_config.TextColumn('Type', width="medium")
                     },
+                    column_order=['date', 'Time Range', 'Duration', 'avg_speed', 'Speed Range', 'Quality', 'gear_recommendation'],
                     hide_index=True,
                     use_container_width=True
                 )
             else:
-                st.info("No strong wind events detected yet. Collect more morning data to see events.")
+                st.info("No wind sessions detected yet. Collect more morning data to see sessions.")
         
         with tab2:
             # Show recent measurements - get last 3 days of data
@@ -331,43 +404,51 @@ class WindAnalyzerDashboard:
     
     def _render_key_metrics(self):
         """Render key metrics and summary cards"""
-        st.subheader("🌪️ Strong Wind Events Summary")
+        st.subheader("🌪️ Wind Session Analysis")
         
-        # Get event summary
-        event_summary = self.analyzer.get_event_summary(days=7)
+        # Get session summary
+        session_summary = self.analyzer.get_session_summary(days=7)
         
         # Display metrics in columns
         col1, col2, col3, col4 = st.columns(4)
         
         with col1:
             st.metric(
-                label="Events This Week",
-                value=event_summary['total_events']
+                label="Sessions This Week",
+                value=session_summary['total_sessions']
             )
         
         with col2:
             st.metric(
-                label="Strongest Wind",
-                value=f"{event_summary['strongest_wind_mph']} mph"
+                label="Total Session Time",
+                value=f"{session_summary['total_session_time']} min"
             )
         
         with col3:
             st.metric(
-                label="Average Event Wind",
-                value=f"{event_summary['average_wind_speed']} mph"
+                label="Avg Session Speed",
+                value=f"{session_summary['avg_session_speed']} mph"
             )
         
         with col4:
-            latest_date = event_summary['latest_event_date']
-            if latest_date:
-                latest_display = pd.to_datetime(latest_date).strftime('%m/%d')
-            else:
-                latest_display = "None"
-            
             st.metric(
-                label="Latest Event",
-                value=latest_display
+                label="Avg Session Duration",
+                value=f"{session_summary['avg_session_duration']} min"
             )
+        
+        # Show best session of the week
+        if session_summary['best_session']:
+            best = session_summary['best_session']
+            st.info(f"🏆 **Best Session This Week:** {best['date']} at {best['start_time']}-{best['end_time']} "
+                   f"({best['duration_minutes']}min, {best['avg_speed']}mph avg, {best['quality_rating']})")
+        
+        # Show quality breakdown
+        if session_summary['quality_breakdown']:
+            quality_cols = st.columns(len(session_summary['quality_breakdown']))
+            for i, (quality, count) in enumerate(session_summary['quality_breakdown'].items()):
+                with quality_cols[i]:
+                    emoji = {'epic': '🔥', 'excellent': '⭐', 'good': '✅', 'marginal': '⚠️'}.get(quality, '📊')
+                    st.metric(f"{emoji} {quality.title()}", count)
     
     def _render_visualizations(self):
         """Render charts and visualizations"""
@@ -388,6 +469,55 @@ class WindAnalyzerDashboard:
             
             # Create time series chart
             fig = go.Figure()
+            
+            # Add session highlight bands first (so they appear behind the data)
+            sessions_df = self.analyzer.get_sessions_for_date_range(start_date, end_date)
+            if not sessions_df.empty:
+                # Define colors for session quality
+                quality_colors = {
+                    'epic': {'color': 'rgba(255, 0, 0, 0.2)', 'border': 'red'},
+                    'excellent': {'color': 'rgba(255, 165, 0, 0.2)', 'border': 'orange'},
+                    'good': {'color': 'rgba(0, 128, 0, 0.2)', 'border': 'green'},
+                    'marginal': {'color': 'rgba(128, 128, 128, 0.2)', 'border': 'gray'}
+                }
+                
+                for _, session in sessions_df.iterrows():
+                    session_date = session['date']
+                    start_time = f"{session_date}T{session['start_time']}"
+                    end_time = f"{session_date}T{session['end_time']}"
+                    quality = session['quality_rating']
+                    
+                    # Parse times for plotting
+                    start_dt = pd.to_datetime(start_time).tz_localize('America/Denver')
+                    end_dt = pd.to_datetime(end_time).tz_localize('America/Denver')
+                    
+                    # Add session highlight band
+                    color_info = quality_colors.get(quality, quality_colors['marginal'])
+                    fig.add_vrect(
+                        x0=start_dt,
+                        x1=end_dt,
+                        fillcolor=color_info['color'],
+                        layer="below",
+                        line_width=2,
+                        line_color=color_info['border']
+                    )
+                    
+                    # Add session annotation
+                    mid_time = start_dt + (end_dt - start_dt) / 2
+                    fig.add_annotation(
+                        x=mid_time,
+                        y=session['max_speed'],
+                        text=f"🌪️ {session['duration_minutes']}min<br>{session['avg_speed']}mph avg<br>{quality.title()}",
+                        showarrow=True,
+                        arrowhead=2,
+                        arrowsize=1,
+                        arrowwidth=2,
+                        arrowcolor=color_info['border'],
+                        bgcolor="white",
+                        bordercolor=color_info['border'],
+                        borderwidth=1,
+                        font=dict(size=10)
+                    )
             
             # Add wind speed line
             fig.add_trace(go.Scatter(
@@ -772,6 +902,69 @@ class WindAnalyzerDashboard:
             - Verify your API credentials in the .env file
             - Ensure your device MAC address is correct
             - Check if your device was online yesterday
+            """)
+            logger.error(f"Collection error: {e}")
+    
+    def _collect_today(self):
+        """Collect data for today"""
+        try:
+            with st.spinner("Collecting today's data..."):
+                progress_bar = st.progress(0)
+                status_text = st.empty()
+                
+                status_text.text("Connecting to Ecowitt API...")
+                progress_bar.progress(25)
+                
+                records = self.collector.collect_today()
+                progress_bar.progress(75)
+                
+                if records:
+                    status_text.text("Saving to database...")
+                    inserted = self.db.insert_wind_data(records)
+                    
+                    # Analyze sessions for today
+                    today_str = get_date_string(get_morrison_now())
+                    status_text.text("Analyzing wind sessions...")
+                    sessions = self.analyzer.analyze_sessions_for_date(today_str)
+                    
+                    progress_bar.progress(100)
+                    
+                    st.success(f"✅ Successfully collected {inserted} records for today")
+                    status_text.empty()
+                    progress_bar.empty()
+                    
+                    # Show summary of collected data
+                    with st.expander("Collection Summary"):
+                        st.write(f"**Records collected:** {inserted}")
+                        if records:
+                            st.write(f"**Time range:** {records[0]['datetime_local']} to {records[-1]['datetime_local']}")
+                            wind_speeds = [r.get('wind_speed') for r in records if r.get('wind_speed')]
+                            if wind_speeds:
+                                st.write(f"**Wind speed range:** {min(wind_speeds):.1f} - {max(wind_speeds):.1f} mph")
+                        
+                        # Show detected sessions
+                        if sessions:
+                            st.write(f"**Wind sessions detected:** {len(sessions)}")
+                            for i, session in enumerate(sessions):
+                                st.write(f"  Session {i+1}: {session['start_time']}-{session['end_time']} "
+                                       f"({session['duration_minutes']}min, {session['avg_speed']}mph avg, "
+                                       f"{session['quality_rating']})")
+                    
+                    st.rerun()
+                else:
+                    progress_bar.progress(100)
+                    st.warning("⚠️ No data collected for today. Check your device and API configuration.")
+                    status_text.empty()
+                    progress_bar.empty()
+                    
+        except Exception as e:
+            st.error(f"❌ Failed to collect today's data: {e}")
+            st.info("💡 Troubleshooting tips:")
+            st.markdown("""
+            - Check your internet connection
+            - Verify your API credentials in the .env file
+            - Ensure your device MAC address is correct
+            - Check if your device is currently online
             """)
             logger.error(f"Collection error: {e}")
     

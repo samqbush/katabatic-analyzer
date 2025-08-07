@@ -367,6 +367,19 @@ class EcowittCollector:
         logger.info(f"Collecting data for yesterday: {yesterday_str}")
         return self.collect_single_date(yesterday_str)
     
+    def collect_today(self) -> List[Dict]:
+        """
+        Collect wind data for today
+        
+        Returns:
+            List[Dict]: Wind data records for today
+        """
+        today = get_morrison_now()
+        today_str = get_date_string(today)
+        
+        logger.info(f"Collecting data for today: {today_str}")
+        return self.collect_single_date(today_str)
+    
     def collect_last_n_days(self, days: int) -> List[Dict]:
         """
         Collect wind data for the last N days
