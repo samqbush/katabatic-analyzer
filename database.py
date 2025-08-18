@@ -79,6 +79,44 @@ class WindDatabase:
                 )
             ''')
             
+            # Create katabatic predictions table for tracking forecasts
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS katabatic_predictions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    prediction_timestamp TEXT NOT NULL,
+                    target_date TEXT NOT NULL,
+                    confidence_level TEXT NOT NULL,
+                    katabatic_score INTEGER NOT NULL,
+                    prediction_text TEXT NOT NULL,
+                    expected_peak_start TEXT,
+                    expected_peak_end TEXT,
+                    expected_direction_min INTEGER,
+                    expected_direction_max INTEGER,
+                    expected_strength TEXT,
+                    weather_conditions TEXT,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+            
+            # Create prediction verifications table for accuracy tracking
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS prediction_verifications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    prediction_id INTEGER NOT NULL,
+                    verification_timestamp TEXT NOT NULL,
+                    actual_peak_detected INTEGER DEFAULT 0,
+                    actual_peak_start TEXT,
+                    actual_peak_end TEXT,
+                    actual_max_wind_speed REAL,
+                    actual_avg_direction REAL,
+                    actual_direction_within_range INTEGER DEFAULT 0,
+                    accuracy_score REAL,
+                    verification_notes TEXT,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (prediction_id) REFERENCES katabatic_predictions (id)
+                )
+            ''')
+            
             # Check if time column exists and add it if missing (migration)
             cursor = conn.cursor()
             cursor.execute("PRAGMA table_info(wind_data)")
@@ -128,6 +166,13 @@ class WindDatabase:
             conn.execute('CREATE INDEX IF NOT EXISTS idx_sessions_quality ON wind_sessions(quality_rating)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_sessions_duration ON wind_sessions(duration_minutes)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_sessions_speed ON wind_sessions(avg_speed)')
+            
+            # Create indexes for prediction tables
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_predictions_target_date ON katabatic_predictions(target_date)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_predictions_confidence ON katabatic_predictions(confidence_level)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_predictions_timestamp ON katabatic_predictions(prediction_timestamp)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_verifications_prediction_id ON prediction_verifications(prediction_id)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_verifications_timestamp ON prediction_verifications(verification_timestamp)')
             
             conn.commit()
             logger.info(f"Database initialized at {self.db_path}")
@@ -577,6 +622,203 @@ class WindDatabase:
             df = pd.read_sql_query(query, conn, params=[start_date, end_date, limit])
             
         logger.info(f"Retrieved {len(df)} best wind sessions")
+        return df
+    
+    def insert_katabatic_prediction(self, prediction_data: Dict) -> int:
+        """
+        Insert a katabatic prediction into the database
+        
+        Args:
+            prediction_data (Dict): Prediction data dictionary
+            
+        Returns:
+            int: ID of inserted prediction
+        """
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO katabatic_predictions 
+                (prediction_timestamp, target_date, confidence_level, katabatic_score, 
+                 prediction_text, expected_peak_start, expected_peak_end, 
+                 expected_direction_min, expected_direction_max, expected_strength, 
+                 weather_conditions, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                prediction_data['prediction_timestamp'],
+                prediction_data['target_date'],
+                prediction_data['confidence_level'],
+                prediction_data['katabatic_score'],
+                prediction_data['prediction_text'],
+                prediction_data.get('expected_peak_start'),
+                prediction_data.get('expected_peak_end'),
+                prediction_data.get('expected_direction_min'),
+                prediction_data.get('expected_direction_max'),
+                prediction_data.get('expected_strength'),
+                prediction_data.get('weather_conditions'),
+                datetime.now().isoformat()
+            ))
+            prediction_id = cursor.lastrowid
+            conn.commit()
+            
+        logger.info(f"Inserted katabatic prediction with ID {prediction_id}")
+        return prediction_id
+    
+    def get_predictions_needing_verification(self, days_old: int = 1) -> pd.DataFrame:
+        """
+        Get predictions that need verification (predictions for past dates without verification)
+        
+        Args:
+            days_old (int): How many days old predictions should be considered for verification
+            
+        Returns:
+            pd.DataFrame: Predictions needing verification
+        """
+        cutoff_date = (datetime.now() - timedelta(days=days_old)).strftime('%Y-%m-%d')
+        
+        query = '''
+            SELECT p.* FROM katabatic_predictions p
+            LEFT JOIN prediction_verifications v ON p.id = v.prediction_id
+            WHERE p.target_date <= ? AND v.id IS NULL
+            ORDER BY p.target_date DESC
+        '''
+        
+        with self._get_connection() as conn:
+            df = pd.read_sql_query(query, conn, params=[cutoff_date])
+            
+        logger.info(f"Found {len(df)} predictions needing verification")
+        return df
+    
+    def insert_prediction_verification(self, verification_data: Dict) -> int:
+        """
+        Insert a prediction verification result
+        
+        Args:
+            verification_data (Dict): Verification data dictionary
+            
+        Returns:
+            int: ID of inserted verification
+        """
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO prediction_verifications
+                (prediction_id, verification_timestamp, actual_peak_detected,
+                 actual_peak_start, actual_peak_end, actual_max_wind_speed,
+                 actual_avg_direction, actual_direction_within_range,
+                 accuracy_score, verification_notes, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                verification_data['prediction_id'],
+                verification_data['verification_timestamp'],
+                1 if verification_data.get('actual_peak_detected', False) else 0,
+                verification_data.get('actual_peak_start'),
+                verification_data.get('actual_peak_end'),
+                verification_data.get('actual_max_wind_speed'),
+                verification_data.get('actual_avg_direction'),
+                1 if verification_data.get('actual_direction_within_range', False) else 0,
+                verification_data.get('accuracy_score'),
+                verification_data.get('verification_notes'),
+                datetime.now().isoformat()
+            ))
+            verification_id = cursor.lastrowid
+            conn.commit()
+            
+        logger.info(f"Inserted prediction verification with ID {verification_id}")
+        return verification_id
+    
+    def get_prediction_accuracy_stats(self, days: int = 30) -> Dict:
+        """
+        Get prediction accuracy statistics for the last N days
+        
+        Args:
+            days (int): Number of days to analyze
+            
+        Returns:
+            Dict: Accuracy statistics
+        """
+        cutoff_date = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d')
+        
+        query = '''
+            SELECT 
+                p.confidence_level,
+                COUNT(*) as total_predictions,
+                AVG(v.accuracy_score) as avg_accuracy,
+                SUM(CASE WHEN v.actual_peak_detected = 1 THEN 1 ELSE 0 END) as correct_predictions,
+                SUM(CASE WHEN v.actual_direction_within_range = 1 THEN 1 ELSE 0 END) as correct_directions
+            FROM katabatic_predictions p
+            JOIN prediction_verifications v ON p.id = v.prediction_id
+            WHERE p.target_date >= ?
+            GROUP BY p.confidence_level
+        '''
+        
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(query, [cutoff_date])
+            results = cursor.fetchall()
+            
+            # Overall stats
+            cursor.execute('''
+                SELECT 
+                    COUNT(*) as total_predictions,
+                    AVG(v.accuracy_score) as overall_accuracy,
+                    SUM(CASE WHEN v.actual_peak_detected = 1 THEN 1 ELSE 0 END) as total_correct
+                FROM katabatic_predictions p
+                JOIN prediction_verifications v ON p.id = v.prediction_id
+                WHERE p.target_date >= ?
+            ''', [cutoff_date])
+            overall = cursor.fetchone()
+        
+        stats = {
+            'overall_accuracy': round(overall[1] or 0, 3),
+            'total_predictions': overall[0],
+            'total_correct': overall[2],
+            'by_confidence': {}
+        }
+        
+        for row in results:
+            confidence, total, avg_acc, correct, correct_dir = row
+            stats['by_confidence'][confidence] = {
+                'total_predictions': total,
+                'accuracy_score': round(avg_acc or 0, 3),
+                'peak_detection_rate': round((correct / total) if total > 0 else 0, 3),
+                'direction_accuracy_rate': round((correct_dir / total) if total > 0 else 0, 3)
+            }
+        
+        return stats
+    
+    def get_recent_predictions_with_verification(self, limit: int = 10) -> pd.DataFrame:
+        """
+        Get recent predictions with their verification status
+        
+        Args:
+            limit (int): Maximum number of predictions to return
+            
+        Returns:
+            pd.DataFrame: Recent predictions with verification data
+        """
+        query = '''
+            SELECT 
+                p.id,
+                p.prediction_timestamp,
+                p.target_date,
+                p.confidence_level,
+                p.katabatic_score,
+                p.prediction_text,
+                p.expected_peak_start,
+                p.expected_peak_end,
+                v.actual_peak_detected,
+                v.accuracy_score,
+                v.verification_notes,
+                CASE WHEN v.id IS NOT NULL THEN 'Verified' ELSE 'Pending' END as verification_status
+            FROM katabatic_predictions p
+            LEFT JOIN prediction_verifications v ON p.id = v.prediction_id
+            ORDER BY p.prediction_timestamp DESC
+            LIMIT ?
+        '''
+        
+        with self._get_connection() as conn:
+            df = pd.read_sql_query(query, conn, params=[limit])
+            
         return df
     
     def close(self):

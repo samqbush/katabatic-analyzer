@@ -35,14 +35,18 @@ streamlit run app.py
 - **Gear recommendations** for different wind conditions
 - **Export functionality** for detailed analysis and debugging support
 - **Morrison timezone handling** for accurate morning hours
+- **🔮 Prediction tracking** with accuracy analysis and verification
+- **🎯 Model improvement** through systematic forecast verification
 
 ## 📊 **Dashboard Sections**
 
 1. **Data Status** - 7-day data availability overview
-2. **Key Metrics** - Weekly wind event summary
-3. **Wind Charts** - Time series and daily average patterns
-4. **Foiling Analysis** - Detailed condition comparison
-5. **Data Tables** - Events, measurements, and export tools
+2. **Weather Analysis** - Current katabatic scoring and conditions
+3. **🔮 Prediction Tracking** - Forecast accuracy and verification
+4. **Key Metrics** - Weekly wind event summary
+5. **Wind Charts** - Time series and daily average patterns
+6. **Foiling Analysis** - Detailed condition comparison
+7. **Data Tables** - Events, measurements, and export tools
 
 Built specifically for wing foiling enthusiasts who need reliable morning wind analysis in Morrison, Colorado.  
 **Purpose:** Detect and analyze strong wind events during morning hours
@@ -165,11 +169,57 @@ The debug export creates 8 files with complete system state for analysis:
 
 💡 **Perfect for sharing with support or detailed offline analysis!**
 
+## 🔮 Prediction Tracking System
+
+The application now includes comprehensive prediction tracking to measure forecast accuracy and improve the katabatic wind model over time.
+
+### Key Features
+
+- **Automatic Prediction Storage**: All katabatic wind predictions are automatically stored when generated
+- **Smart Verification**: Predictions are verified against actual wind data after target dates pass
+- **Accuracy Analytics**: Detailed statistics show model performance by confidence level
+- **Historical Analysis**: Track prediction accuracy trends over time
+- **Model Insights**: Identify areas for prediction algorithm improvement
+
+### How It Works
+
+1. **Prediction Generation**: Weather analysis generates katabatic predictions daily
+2. **Auto-Storage**: Predictions are stored with timestamps, confidence levels, and expected conditions
+3. **Verification Process**: After target dates pass, predictions are compared with actual wind data
+4. **Accuracy Scoring**: Each prediction gets an accuracy score (0.0-1.0) based on multiple factors:
+   - Peak wind detection accuracy
+   - Wind direction accuracy within predicted ranges
+   - Wind strength correlation with katabatic score
+   - Confidence level calibration
+
+### Using Prediction Tracking
+
+**Dashboard View**: Check the "🔮 Prediction Tracking & Accuracy" section to see:
+- Recent predictions with verification status
+- Accuracy statistics by confidence level  
+- Model performance insights and recommendations
+- Manual verification controls
+
+**Automated Verification**:
+```bash
+# Run daily verification (can be automated via cron)
+python3 daily_verification.py
+```
+
+**Key Metrics Tracked**:
+- Overall prediction accuracy
+- Accuracy by confidence level (HIGH, MODERATE, LOW, VERY LOW)
+- Peak detection rate (did predicted winds actually occur?)
+- Direction accuracy (were winds from predicted directions?)
+- Model calibration (do confidence levels match actual accuracy?)
+
 ### Dashboard Features
 
 - **Automatic Data Collection**: Today's data is automatically collected when accessing the dashboard after 8am Morrison time
 - **Data Collection Panel**: One-click data collection with progress indicators
 - **Data Status**: Visual calendar showing available data for the last 7 days with gap detection
+- **Weather Analysis**: Real-time katabatic scoring with current conditions analysis
+- **🔮 Prediction Tracking**: Forecast accuracy analysis with verification controls
 - **Key Metrics**: Summary of strong wind events, strongest winds, and recent activity
 - **Interactive Charts**: Time series plots of morning wind speeds with strong wind event highlights
 - **Data Tables**: Detailed views of strong wind events, recent measurements, and daily summaries

@@ -7,6 +7,7 @@ Provides current weather analysis, scoring, and historical insights
 import sqlite3
 from datetime import datetime, timedelta
 import json
+import pandas as pd
 from config import DATABASE_PATH
 import os
 
@@ -206,69 +207,278 @@ class WeatherAnalysisSummary:
         }
     
     def _get_analysis_insights(self, cursor):
-        """Get key insights from historical analysis"""
+        """Get dynamic insights from recent data and predictions"""
         
-        insights = [
-            {
-                'type': 'discovery',
-                'title': 'Wind Pattern Analysis',
-                'message': 'Your June 29 & July 2 "good wind days" were synoptic weather patterns (regional winds), not katabatic flows.',
-                'severity': 'info'
-            },
-            {
-                'type': 'technical',
-                'title': 'Katabatic Signature',
-                'message': 'True katabatic winds require westerly direction (225-315°) and temperature inversions. Your good days had southerly winds (164-174°).',
-                'severity': 'info'
-            }
-        ]
+        insights = []
         
-        # Check data coverage
+        # Check recent prediction accuracy
+        try:
+            from prediction_tracker import PredictionTracker
+            tracker = PredictionTracker()
+            recent_stats = tracker.get_accuracy_summary(days=7)
+            
+            if recent_stats['total_predictions'] > 0:
+                accuracy = recent_stats['overall_accuracy']
+                if accuracy > 0.7:
+                    insights.append({
+                        'type': 'success',
+                        'title': 'Prediction Performance',
+                        'message': f'Recent predictions are performing well ({accuracy:.1%} accuracy). The katabatic model is learning!',
+                        'severity': 'info'
+                    })
+                elif accuracy > 0.4:
+                    insights.append({
+                        'type': 'warning',
+                        'title': 'Prediction Calibration',
+                        'message': f'Recent predictions need refinement ({accuracy:.1%} accuracy). Consider adjusting confidence thresholds.',
+                        'severity': 'warning'
+                    })
+                else:
+                    insights.append({
+                        'type': 'alert',
+                        'title': 'Model Adjustment Needed',
+                        'message': f'Recent predictions are underperforming ({accuracy:.1%} accuracy). Model factors may need recalibration.',
+                        'severity': 'error'
+                    })
+        except:
+            pass  # Prediction tracking not available
+        
+        # Analyze recent katabatic activity using actual wind measurements
+        try:
+            from database import WindDatabase
+            from datetime import datetime, timedelta
+            
+            db = WindDatabase()
+            end_date = datetime.now().strftime('%Y-%m-%d')
+            start_date = (datetime.now() - timedelta(days=3)).strftime('%Y-%m-%d')
+            
+            recent_wind_data = db.get_wind_data(start_date, end_date)
+            
+            if not recent_wind_data.empty and len(recent_wind_data) > 50:  # Need reasonable sample
+                # Analyze katabatic conditions
+                katabatic_conditions = recent_wind_data[
+                    (recent_wind_data['wind_direction'] >= 225) & 
+                    (recent_wind_data['wind_direction'] <= 315) &
+                    (recent_wind_data['wind_speed'] >= 10)  # Minimum meaningful wind
+                ]
+                
+                katabatic_percentage = (len(katabatic_conditions) / len(recent_wind_data)) * 100
+                
+                if katabatic_percentage > 20:
+                    avg_speed = katabatic_conditions['wind_speed'].mean()
+                    insights.append({
+                        'type': 'discovery',
+                        'title': 'Active Katabatic Period',
+                        'message': f'Recent 3 days: {katabatic_percentage:.1f}% katabatic conditions with {avg_speed:.1f} mph average. Excellent validation period!',
+                        'severity': 'info'
+                    })
+                elif katabatic_percentage > 10:
+                    insights.append({
+                        'type': 'observation',
+                        'title': 'Moderate Katabatic Activity',
+                        'message': f'Recent activity: {katabatic_percentage:.1f}% katabatic-favorable conditions. Good baseline for model tuning.',
+                        'severity': 'info'
+                    })
+                elif katabatic_percentage < 5:
+                    # Check for strong synoptic patterns
+                    strong_winds = recent_wind_data[recent_wind_data['wind_speed'] >= 15]
+                    if len(strong_winds) > len(recent_wind_data) * 0.1:  # 10% strong winds
+                        avg_dir = strong_winds['wind_direction'].mean()
+                        insights.append({
+                            'type': 'observation',
+                            'title': 'Synoptic Weather Dominance',
+                            'message': f'{katabatic_percentage:.1f}% katabatic vs {len(strong_winds)/len(recent_wind_data)*100:.1f}% strong winds from {avg_dir:.0f}°. Regional patterns active.',
+                            'severity': 'info'
+                        })
+                
+                # Morning wind analysis (6-8 AM specific)
+                if 'datetime_local' in recent_wind_data.columns:
+                    recent_wind_data['hour'] = pd.to_datetime(recent_wind_data['datetime_local']).dt.hour
+                    morning_data = recent_wind_data[recent_wind_data['hour'].between(6, 8)]
+                    
+                    if len(morning_data) > 10:  # Enough morning data
+                        morning_katabatic = morning_data[
+                            (morning_data['wind_direction'] >= 225) & 
+                            (morning_data['wind_direction'] <= 315) &
+                            (morning_data['wind_speed'] >= 10)
+                        ]
+                        
+                        if len(morning_katabatic) > len(morning_data) * 0.3:  # 30% morning katabatic
+                            insights.append({
+                                'type': 'opportunity',
+                                'title': 'Morning Katabatic Activity Detected',
+                                'message': f'Recent mornings (6-8 AM): {len(morning_katabatic)/len(morning_data)*100:.1f}% katabatic conditions. Peak activity confirmed!',
+                                'severity': 'info'
+                            })
+        except Exception as e:
+            # Fallback to weather data if wind data unavailable
+            cursor.execute("""
+                SELECT COUNT(*) FROM weather_data 
+                WHERE datetime >= datetime('now', '-7 days') 
+                AND winddir BETWEEN 225 AND 315 
+                AND windspeed_kph > 15
+            """)
+            recent_katabatic_hours = cursor.fetchone()[0]
+            
+            if recent_katabatic_hours > 0:
+                insights.append({
+                    'type': 'observation',
+                    'title': 'Weather Data Analysis',
+                    'message': f'Found {recent_katabatic_hours} hours of potential katabatic conditions in weather data.',
+                    'severity': 'info'
+                })
+        
+        # Check data coverage and quality
         cursor.execute("SELECT COUNT(DISTINCT date(datetime)) FROM weather_data")
         days_of_data = cursor.fetchone()[0]
         
-        if days_of_data < 30:
+        if days_of_data < 14:
             insights.append({
                 'type': 'recommendation',
-                'title': 'Data Collection',
-                'message': f'Currently have {days_of_data} days of data. Collect 30+ days for better pattern analysis.',
+                'title': 'Data Collection Priority',
+                'message': f'Currently have {days_of_data} days of data. Need 14+ days for reliable pattern analysis.',
                 'severity': 'warning'
             })
+        elif days_of_data >= 30:
+            insights.append({
+                'type': 'success',
+                'title': 'Sufficient Data Coverage',
+                'message': f'Excellent! {days_of_data} days of data provides strong foundation for analysis.',
+                'severity': 'info'
+            })
+        
+        # Temperature inversion analysis
+        cursor.execute("""
+            SELECT 
+                AVG(CASE WHEN location_key = 'morrison' THEN temp_c END) as m_temp,
+                AVG(CASE WHEN location_key = 'evergreen' THEN temp_c END) as e_temp
+            FROM weather_data 
+            WHERE datetime >= datetime('now', '-3 days')
+            AND datetime <= datetime('now')
+        """)
+        temps = cursor.fetchone()
+        
+        if temps and temps[0] and temps[1]:
+            temp_diff = temps[1] - temps[0]  # Evergreen - Morrison
+            if temp_diff < -2.0:
+                insights.append({
+                    'type': 'opportunity',
+                    'title': 'Strong Temperature Inversions',
+                    'message': f'Recent 3-day average shows {abs(temp_diff):.1f}°C inversion. Excellent for katabatic development!',
+                    'severity': 'info'
+                })
         
         return insights
     
     def _get_recommendations(self, katabatic_score):
-        """Get actionable recommendations based on current conditions"""
+        """Get dynamic, actionable recommendations based on current conditions and recent data"""
         
         recommendations = []
         
         score = katabatic_score['score']
+        factors = katabatic_score.get('factors', [])
         
+        # Current condition recommendations
         if score >= 7:
             recommendations.append({
-                'title': 'High Katabatic Potential',
-                'message': 'Excellent conditions for true downslope winds. Monitor for westerly wind direction.',
+                'title': 'High Katabatic Potential - Action Required',
+                'message': 'Excellent conditions detected! Check wind direction hourly tonight 11PM-3AM and tomorrow 6-8AM for westerly flow (225-315°).',
                 'priority': 'high'
             })
+            
+            # Specific factor-based advice
+            if any('Strong temperature inversion' in factor for factor in factors):
+                recommendations.append({
+                    'title': 'Strong Inversion Detected',
+                    'message': 'Temperature inversion is strong - expect sustained katabatic flow. Best conditions likely 11PM-3AM tonight.',
+                    'priority': 'high'
+                })
         elif score >= 5:
             recommendations.append({
-                'title': 'Moderate Conditions',
-                'message': 'Some katabatic indicators present. Check wind direction trends.',
+                'title': 'Moderate Katabatic Potential',
+                'message': 'Some katabatic indicators present. Monitor wind direction shifts after 10PM. Conditions may strengthen overnight.',
                 'priority': 'medium'
             })
         else:
             recommendations.append({
-                'title': 'Low Katabatic Potential',
-                'message': 'Current conditions favor synoptic weather patterns over katabatic flow.',
+                'title': 'Low Katabatic Conditions',
+                'message': 'Current conditions favor regional weather patterns. Focus on synoptic forecasts for wind activities.',
                 'priority': 'low'
             })
         
-        # Always include data collection recommendation
-        recommendations.append({
-            'title': 'Continuous Monitoring',
-            'message': 'Keep collecting weather data to improve pattern recognition and validation.',
-            'priority': 'medium'
-        })
+        # Data-driven recommendations
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            # Check recent verification performance
+            try:
+                from prediction_tracker import PredictionTracker
+                tracker = PredictionTracker()
+                pending_verifications = tracker.db.get_predictions_needing_verification(days_old=2)
+                
+                if len(pending_verifications) > 0:
+                    recommendations.append({
+                        'title': 'Prediction Verification Available',
+                        'message': f'{len(pending_verifications)} predictions ready for verification. Run verification to improve model accuracy.',
+                        'priority': 'medium'
+                    })
+            except:
+                pass
+            
+            # Check data freshness
+            cursor.execute("SELECT MAX(datetime) FROM weather_data")
+            last_data = cursor.fetchone()[0]
+            if last_data:
+                from datetime import datetime, timedelta
+                last_dt = datetime.fromisoformat(last_data.replace('Z', '+00:00'))
+                hours_old = (datetime.now() - last_dt.replace(tzinfo=None)).total_seconds() / 3600
+                
+                if hours_old > 6:
+                    recommendations.append({
+                        'title': 'Weather Data Update Needed',
+                        'message': f'Weather data is {hours_old:.1f} hours old. Collect recent data for current analysis.',
+                        'priority': 'medium'
+                    })
+            
+            # Check prediction consistency
+            cursor.execute("""
+                SELECT COUNT(*) FROM katabatic_predictions 
+                WHERE target_date >= date('now', '-7 days')
+            """)
+            recent_predictions = cursor.fetchone()[0]
+            
+            if recent_predictions == 0:
+                recommendations.append({
+                    'title': 'Start Prediction Tracking',
+                    'message': 'No recent predictions found. Daily predictions help validate and improve the katabatic model.',
+                    'priority': 'medium'
+                })
+            
+            # Morning wind timing recommendation
+            current_hour = datetime.now().hour
+            if 5 <= current_hour <= 9 and score >= 5:
+                recommendations.append({
+                    'title': 'Morning Wind Check',
+                    'message': 'Good katabatic conditions yesterday - check current wind direction for residual morning flow (6-8AM peak).',
+                    'priority': 'high'
+                })
+            elif 20 <= current_hour <= 23 and score >= 6:
+                recommendations.append({
+                    'title': 'Tonight\'s Wind Watch',
+                    'message': 'High katabatic potential - set alarm for 6AM tomorrow to check morning wind conditions.',
+                    'priority': 'high'
+                })
+            
+            conn.close()
+            
+        except Exception as e:
+            # Fallback generic recommendation
+            recommendations.append({
+                'title': 'System Monitoring',
+                'message': 'Continue collecting data and monitoring predictions to improve katabatic analysis accuracy.',
+                'priority': 'medium'
+            })
         
         return recommendations
     
@@ -347,7 +557,44 @@ def get_dashboard_summary():
     """Main function to get weather analysis summary for dashboard"""
     try:
         analyzer = WeatherAnalysisSummary()
-        return analyzer.get_current_analysis_summary()
+        summary = analyzer.get_current_analysis_summary()
+        
+        # Auto-store prediction if it exists and hasn't been stored today
+        if 'katabatic_prediction' in summary:
+            try:
+                from prediction_tracker import PredictionTracker
+                tracker = PredictionTracker()
+                
+                prediction = summary['katabatic_prediction']
+                target_date = prediction.get('date_predicted_for')
+                prediction_time = prediction.get('prediction_time', '')
+                
+                # Check if we already stored a prediction for this target date today
+                # (to avoid duplicate predictions on dashboard refreshes)
+                today = datetime.now().strftime('%Y-%m-%d')
+                prediction_date = prediction_time[:10] if len(prediction_time) >= 10 else today
+                
+                if prediction_date == today and target_date:
+                    # Only store if we haven't stored a prediction for this target date from today
+                    from database import WindDatabase
+                    db = WindDatabase()
+                    
+                    with db._get_connection() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute('''
+                            SELECT COUNT(*) FROM katabatic_predictions 
+                            WHERE target_date = ? AND DATE(prediction_timestamp) = ?
+                        ''', (target_date, today))
+                        
+                        existing_count = cursor.fetchone()[0]
+                        
+                        if existing_count == 0:
+                            prediction_id = tracker.store_prediction(prediction)
+                            print(f"Auto-stored prediction {prediction_id} for {target_date}")
+            except Exception as e:
+                print(f"Failed to auto-store prediction: {e}")
+        
+        return summary
     except Exception as e:
         return {
             'error': str(e),

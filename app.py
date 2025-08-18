@@ -189,6 +189,11 @@ class WindAnalyzerDashboard:
         
         st.markdown("---")
         
+        # Prediction Tracking Section
+        self._render_prediction_tracking()
+        
+        st.markdown("---")
+        
         # Key metrics
         self._render_key_metrics()
         
@@ -1171,55 +1176,92 @@ class WindAnalyzerDashboard:
             # Katabatic Prediction for Verification
             prediction = weather_summary.get('katabatic_prediction', {})
             if prediction:
-                st.markdown("### 🔮 Tonight's Katabatic Prediction")
+                st.markdown("### 🔮 Katabatic Wind Prediction")
                 
-                pred_col1, pred_col2, pred_col3 = st.columns(3)
+                # Main prediction summary
+                pred_col1, pred_col2 = st.columns([2, 1])
                 
                 with pred_col1:
                     confidence = prediction.get('confidence', 'Unknown')
                     prediction_text = prediction.get('prediction', 'No prediction')
+                    score = prediction.get('katabatic_score', 0)
+                    percentage = prediction.get('percentage', 0)
                     
                     if confidence == 'HIGH':
-                        st.success(f"**{confidence} CONFIDENCE**")
-                        st.markdown(f"🌪️ {prediction_text}")
+                        st.success(f"**🔥 {confidence} CONFIDENCE** ({score}/10 = {percentage}%)")
+                        st.markdown(f"### 🌪️ {prediction_text}")
                     elif confidence == 'MODERATE':
-                        st.warning(f"**{confidence} CONFIDENCE**")
-                        st.markdown(f"🟡 {prediction_text}")
+                        st.warning(f"**🟡 {confidence} CONFIDENCE** ({score}/10 = {percentage}%)")
+                        st.markdown(f"### 🟡 {prediction_text}")
                     else:
-                        st.info(f"**{confidence} CONFIDENCE**") 
-                        st.markdown(f"🔍 {prediction_text}")
+                        st.info(f"**🔍 {confidence} CONFIDENCE** ({score}/10 = {percentage}%)")
+                        st.markdown(f"### 🔍 {prediction_text}")
                 
                 with pred_col2:
+                    current_wind_dir = prediction.get('current_wind_direction', 0)
+                    is_katabatic_dir = prediction.get('is_katabatic_direction', False)
+                    st.metric("Current Wind Direction", f"{current_wind_dir:.0f}°")
+                    if is_katabatic_dir:
+                        st.success("✅ Katabatic Direction")
+                    else:
+                        st.warning("❌ Not Katabatic Direction")
+                
+                # Show the prediction factors that drive the decision
+                st.markdown("### 📊 Prediction Based On:")
+                factors = prediction.get('factors', [])
+                if factors:
+                    factor_cols = st.columns(2)
+                    for i, factor in enumerate(factors):
+                        with factor_cols[i % 2]:
+                            if "Strong" in factor:
+                                st.success(f"✅ {factor}")
+                            elif "Moderate" in factor or "Mostly" in factor:
+                                st.warning(f"🟡 {factor}")
+                            elif "Weak" in factor:
+                                st.info(f"🔍 {factor}")
+                            else:
+                                st.info(f"📋 {factor}")
+                else:
+                    st.warning("⚠️ No specific factors available")
+                
+                # Timing and direction details
+                st.markdown("### ⏰ Predicted Conditions")
+                timing_col1, timing_col2, timing_col3 = st.columns(3)
+                
+                with timing_col1:
                     peak_timing = prediction.get('peak_timing', 'Unknown')
+                    st.markdown(f"**Peak Timing:**  \n⏰ {peak_timing}")
+                    
+                    # Add morning wind potential
+                    if score >= 5:
+                        st.markdown("**Morning Potential (6-8 AM):**  \n🌅 Moderate - residual katabatic effects possible")
+                    else:
+                        st.markdown("**Morning Potential (6-8 AM):**  \n🌅 Low - unlikely to persist")
+                
+                with timing_col2:
                     expected_dir = prediction.get('expected_direction', 'Unknown')
-                    st.markdown("**Peak Timing:**")
-                    st.markdown(f"⏰ {peak_timing}")
-                    st.markdown("**Expected Direction:**")
-                    st.markdown(f"🧭 {expected_dir}")
-                
-                with pred_col3:
                     expected_strength = prediction.get('expected_strength', 'Unknown')
+                    st.markdown(f"**Expected Direction:**  \n🧭 {expected_dir}")
+                    st.markdown(f"**Expected Strength:**  \n� {expected_strength}")
+                
+                with timing_col3:
                     verification_note = prediction.get('verification_note', 'No verification needed')
-                    st.markdown("**Expected Strength:**")
-                    st.markdown(f"💨 {expected_strength}")
-                    st.markdown("**Verification:**")
-                    st.markdown(f"📝 {verification_note}")
+                    prediction_date = prediction.get('date_predicted_for', 'Unknown')
+                    st.markdown(f"**Target Date:**  \n📅 {prediction_date}")
+                    st.markdown(f"**Verification:**  \n📝 {verification_note}")
                 
-                # Prediction details in info box
-                prediction_date = prediction.get('date_predicted_for', 'Unknown')
+                # Prediction confidence breakdown
                 prediction_time = prediction.get('prediction_time', 'Unknown')
-                score = prediction.get('katabatic_score', 0)
-                percentage = prediction.get('percentage', 0)
-                
                 st.info(f"""
-                **Prediction Made:** {prediction_time[:19]} for {prediction_date}  
-                **Katabatic Score:** {score}/10 ({percentage}%)  
-                **Track this prediction to verify accuracy!**
+                **📊 Prediction Details:**  
+                **Made:** {prediction_time[:19]} | **Score:** {score}/10 ({percentage}%) | **Target:** {prediction_date}  
+                **🎯 Track this prediction to verify accuracy and improve the model!**
                 """)
             
             # Add expandable section with technical details
-            with st.expander("🔧 Technical Analysis Details"):
-                st.markdown("### Current Weather Conditions")
+            with st.expander("🔧 Prediction Data Sources & Analysis"):
+                st.markdown("### 📊 Real Weather Data Used for Prediction")
+                st.info("**Data Sources:** Visual Crossing Weather API | **Locations:** Morrison (5,675 ft) & Evergreen (7,220 ft) | **Update:** Hourly")
                 
                 recent_conditions = weather_summary.get('recent_conditions', {})
                 
@@ -1228,32 +1270,79 @@ class WindAnalyzerDashboard:
                     morrison_data = recent_conditions['morrison']
                     evergreen_data = recent_conditions['evergreen']
                     
+                    # Calculate key differences for katabatic analysis
+                    temp_diff = evergreen_data.get('avg_temp_c', 0) - morrison_data.get('avg_temp_c', 0)
+                    pressure_diff = morrison_data.get('avg_pressure_mb', 0) - evergreen_data.get('avg_pressure_mb', 0)
+                    
+                    st.markdown("### 🌡️ Temperature Inversion Analysis")
+                    temp_col1, temp_col2, temp_col3 = st.columns(3)
+                    
+                    with temp_col1:
+                        st.metric("Morrison Temperature", f"{morrison_data.get('avg_temp_c', 0):.1f}°C")
+                    with temp_col2:
+                        st.metric("Evergreen Temperature", f"{evergreen_data.get('avg_temp_c', 0):.1f}°C")
+                    with temp_col3:
+                        st.metric("Temperature Difference", f"{temp_diff:.1f}°C", 
+                                delta="Negative = Inversion" if temp_diff < 0 else "Positive = No Inversion")
+                    
+                    if temp_diff < -2.0:
+                        st.success("✅ **Strong Temperature Inversion** - Excellent for katabatic flow")
+                    elif temp_diff < -0.5:
+                        st.warning("🟡 **Moderate Temperature Inversion** - Good for katabatic flow")
+                    elif temp_diff < 0:
+                        st.info("🔍 **Weak Temperature Inversion** - Some katabatic potential")
+                    else:
+                        st.error("❌ **No Temperature Inversion** - Poor katabatic conditions")
+                    
+                    st.markdown("### 📊 Additional Weather Factors")
+                    
                     comparison_data = {
-                        'Location': ['Morrison (5,675 ft)', 'Evergreen (7,220 ft)', 'Difference'],
+                        'Measurement': ['Morrison (5,675 ft)', 'Evergreen (7,220 ft)', 'Difference (Impact)'],
                         'Temperature (°C)': [
                             f"{morrison_data.get('avg_temp_c', 0):.1f}",
                             f"{evergreen_data.get('avg_temp_c', 0):.1f}", 
-                            f"{(evergreen_data.get('avg_temp_c', 0) - morrison_data.get('avg_temp_c', 0)):.1f}"
+                            f"{temp_diff:.1f} {'(Inversion ✅)' if temp_diff < -0.5 else '(No Inversion ❌)'}"
                         ],
                         'Pressure (mb)': [
                             f"{morrison_data.get('avg_pressure_mb', 0):.1f}",
                             f"{evergreen_data.get('avg_pressure_mb', 0):.1f}",
-                            f"{(morrison_data.get('avg_pressure_mb', 0) - evergreen_data.get('avg_pressure_mb', 0)):.1f}"
-                        ],
-                        'Humidity (%)': [
-                            f"{morrison_data.get('avg_humidity', 0):.1f}",
-                            f"{evergreen_data.get('avg_humidity', 0):.1f}",
-                            f"{(evergreen_data.get('avg_humidity', 0) - morrison_data.get('avg_humidity', 0)):.1f}"
+                            f"{pressure_diff:.1f} {'(Good Gradient ✅)' if pressure_diff > 0.3 else '(Weak Gradient)'}"
                         ],
                         'Cloud Cover (%)': [
                             f"{morrison_data.get('avg_cloud_cover', 0):.1f}",
                             f"{evergreen_data.get('avg_cloud_cover', 0):.1f}",
-                            f"{(evergreen_data.get('avg_cloud_cover', 0) - morrison_data.get('avg_cloud_cover', 0)):.1f}"
+                            f"{((morrison_data.get('avg_cloud_cover', 0) + evergreen_data.get('avg_cloud_cover', 0))/2):.1f} avg {'(Clear ✅)' if ((morrison_data.get('avg_cloud_cover', 0) + evergreen_data.get('avg_cloud_cover', 0))/2) < 30 else '(Cloudy)'}"
+                        ],
+                        'Wind Speed (km/h)': [
+                            f"{morrison_data.get('avg_windspeed_kph', 0):.1f}",
+                            f"{evergreen_data.get('avg_windspeed_kph', 0):.1f}",
+                            f"Current activity level"
                         ]
                     }
                     
                     df_comparison = pd.DataFrame(comparison_data)
                     st.dataframe(df_comparison, use_container_width=True)
+                    
+                    # Morning wind prediction
+                    st.markdown("### 🌅 Morning Wind Forecast (6-8 AM)")
+                    if prediction and prediction.get('katabatic_score', 0) >= 5:
+                        st.success("""
+                        **🌪️ Morning Katabatic Potential: MODERATE TO HIGH**
+                        - Katabatic flows often persist into early morning hours
+                        - Peak typically occurs at night but effects can continue until 6-8 AM
+                        - Look for westerly winds (225-315°) during morning hours
+                        - Wind speeds may be 20-30% lower than nighttime peak
+                        """)
+                    else:
+                        st.info("""
+                        **🔍 Morning Katabatic Potential: LOW**
+                        - Current conditions don't strongly favor katabatic development
+                        - Morning winds likely to be synoptic (regional weather patterns)
+                        - Check wind direction - katabatic requires westerly flow (225-315°)
+                        """)
+                
+                else:
+                    st.warning("⚠️ Weather data not available for detailed analysis")
                 
                 st.markdown("### Katabatic Scoring Methodology")
                 st.markdown("""
@@ -1287,6 +1376,181 @@ class WindAnalyzerDashboard:
         except Exception as e:
             st.error(f"Error loading weather analysis: {str(e)}")
             st.markdown("Weather analysis temporarily unavailable. Check system logs for details.")
+    
+    def _render_prediction_tracking(self):
+        """Render prediction tracking and accuracy analysis section"""
+        st.subheader("🔮 Prediction Tracking & Accuracy")
+        
+        try:
+            from prediction_tracker import PredictionTracker
+            tracker = PredictionTracker()
+            
+            # Get recent predictions with verification status
+            recent_predictions = tracker.get_recent_predictions(limit=10)
+            
+            if not recent_predictions.empty:
+                # Summary metrics
+                col1, col2, col3, col4 = st.columns(4)
+                
+                with col1:
+                    total_predictions = len(recent_predictions)
+                    st.metric("Total Predictions", total_predictions)
+                
+                with col2:
+                    verified_count = len(recent_predictions[recent_predictions['verification_status'] == 'Verified'])
+                    st.metric("Verified", verified_count)
+                
+                with col3:
+                    if verified_count > 0:
+                        avg_accuracy = recent_predictions[recent_predictions['accuracy_score'].notna()]['accuracy_score'].mean()
+                        st.metric("Avg Accuracy", f"{avg_accuracy:.2f}" if not pd.isna(avg_accuracy) else "N/A")
+                    else:
+                        st.metric("Avg Accuracy", "N/A")
+                
+                with col4:
+                    pending_count = len(recent_predictions[recent_predictions['verification_status'] == 'Pending'])
+                    st.metric("Pending Verification", pending_count)
+                
+                # Accuracy statistics
+                accuracy_stats = tracker.get_accuracy_summary(days=30)
+                if accuracy_stats['total_predictions'] > 0:
+                    st.markdown("### 📊 30-Day Accuracy Statistics")
+                    
+                    col1, col2 = st.columns(2)
+                    
+                    with col1:
+                        st.markdown(f"""
+                        **Overall Performance:**
+                        - Total Predictions: {accuracy_stats['total_predictions']}
+                        - Overall Accuracy: {accuracy_stats['overall_accuracy']:.3f}
+                        - Correct Predictions: {accuracy_stats['total_correct']}
+                        """)
+                    
+                    with col2:
+                        if accuracy_stats['by_confidence']:
+                            st.markdown("**By Confidence Level:**")
+                            for confidence, stats in accuracy_stats['by_confidence'].items():
+                                st.markdown(f"- **{confidence}**: {stats['accuracy_score']:.3f} ({stats['total_predictions']} predictions)")
+                
+                # Recent predictions table
+                st.markdown("### 📋 Recent Predictions")
+                
+                # Format predictions for display
+                display_df = recent_predictions.copy()
+                display_df['prediction_timestamp'] = pd.to_datetime(display_df['prediction_timestamp']).dt.strftime('%m/%d %H:%M')
+                display_df['confidence_emoji'] = display_df['confidence_level'].map({
+                    'HIGH': '🔥',
+                    'MODERATE': '🟡', 
+                    'LOW': '🔍',
+                    'VERY LOW': '❄️'
+                })
+                display_df['status_emoji'] = display_df['verification_status'].map({
+                    'Verified': '✅',
+                    'Pending': '⏳'
+                })
+                
+                # Select and rename columns for display
+                display_columns = {
+                    'prediction_timestamp': 'Made',
+                    'target_date': 'Target Date',
+                    'confidence_emoji': '📊',
+                    'confidence_level': 'Confidence',
+                    'katabatic_score': 'Score',
+                    'prediction_text': 'Prediction',
+                    'status_emoji': '✓',
+                    'verification_status': 'Status',
+                    'accuracy_score': 'Accuracy'
+                }
+                
+                display_df = display_df[list(display_columns.keys())].rename(columns=display_columns)
+                
+                st.dataframe(
+                    display_df,
+                    column_config={
+                        'Score': st.column_config.NumberColumn('Score', format="%d/10"),
+                        'Accuracy': st.column_config.NumberColumn('Accuracy', format="%.3f"),
+                        'Prediction': st.column_config.TextColumn('Prediction', width="large")
+                    },
+                    hide_index=True,
+                    use_container_width=True
+                )
+                
+                # Auto-verification controls
+                st.markdown("### 🔄 Verification Controls")
+                
+                col1, col2, col3 = st.columns(3)
+                
+                with col1:
+                    if st.button("🔍 Run Verification", type="primary"):
+                        with st.spinner("Verifying predictions..."):
+                            results = tracker.auto_verify_ready_predictions()
+                            
+                            if results['total_verified'] > 0:
+                                st.success(f"✅ Verified {results['total_verified']} predictions!")
+                                st.info(f"Average accuracy: {results['average_accuracy']:.3f}")
+                                st.rerun()  # Refresh to show updated data
+                            else:
+                                st.info("No predictions ready for verification")
+                
+                with col2:
+                    # Show pending verifications
+                    pending_df = tracker.db.get_predictions_needing_verification(days_old=3)
+                    if not pending_df.empty:
+                        st.info(f"📅 {len(pending_df)} predictions can be verified")
+                    else:
+                        st.success("✅ All predictions up to date")
+                
+                with col3:
+                    # Manual refresh button
+                    if st.button("🔄 Refresh Data"):
+                        st.rerun()
+                
+                # Expandable section with prediction insights
+                with st.expander("🔍 Prediction Analysis Insights"):
+                    if accuracy_stats['total_predictions'] > 0:
+                        # Calculate some insights
+                        high_conf_stats = accuracy_stats['by_confidence'].get('HIGH', {})
+                        mod_conf_stats = accuracy_stats['by_confidence'].get('MODERATE', {})
+                        
+                        st.markdown("#### Model Performance Insights")
+                        
+                        if high_conf_stats.get('total_predictions', 0) > 0:
+                            high_accuracy = high_conf_stats['accuracy_score']
+                            if high_accuracy > 0.7:
+                                st.success(f"🎯 **High confidence predictions are performing well** ({high_accuracy:.3f} accuracy)")
+                            elif high_accuracy > 0.5:
+                                st.warning(f"⚠️ **High confidence predictions need improvement** ({high_accuracy:.3f} accuracy)")
+                            else:
+                                st.error(f"❌ **High confidence predictions are underperforming** ({high_accuracy:.3f} accuracy)")
+                        
+                        if accuracy_stats['overall_accuracy'] > 0.6:
+                            st.info("📈 **Overall model performance is good**. Continue collecting data to improve accuracy.")
+                        else:
+                            st.warning("📉 **Model needs calibration**. Consider adjusting katabatic scoring factors.")
+                        
+                        # Recommendations
+                        st.markdown("#### Recommendations")
+                        if accuracy_stats['total_predictions'] < 10:
+                            st.info("🕒 **More data needed**: Collect predictions for at least 2 weeks for reliable accuracy analysis.")
+                        else:
+                            st.success("📊 **Sufficient data**: Analysis is becoming statistically meaningful.")
+                    else:
+                        st.info("📝 **No verified predictions yet**. Predictions will be automatically verified after target dates pass.")
+                
+            else:
+                st.info("📝 No predictions tracked yet. Predictions are automatically stored when weather analysis generates them.")
+                st.markdown("""
+                **How Prediction Tracking Works:**
+                1. Predictions are automatically stored when generated by the weather analysis
+                2. After the target date passes, predictions can be verified against actual wind data
+                3. Accuracy metrics help improve the prediction model over time
+                
+                Check back after making some predictions to see tracking data!
+                """)
+        
+        except Exception as e:
+            st.error(f"Error loading prediction tracking: {str(e)}")
+            st.markdown("Prediction tracking temporarily unavailable. Check system logs for details.")
 
     # ...existing code...
 def main():
