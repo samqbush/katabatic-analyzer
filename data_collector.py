@@ -398,3 +398,87 @@ class EcowittCollector:
         
         logger.info(f"Collecting data for last {days} days: {start_str} to {end_str}")
         return self.collect_date_range(start_str, end_str)
+    
+    def update_current_weather(self) -> List[Dict]:
+        """
+        Collect the most recent weather data (last 2 hours) for prediction updates
+        
+        Returns:
+            List[Dict]: Recent weather data records
+        """
+        now = get_morrison_now()
+        
+        # Get last 2 hours of data to ensure we have recent measurements
+        start_time = now - timedelta(hours=2)
+        
+        start_str = start_time.strftime('%Y-%m-%d %H:%M:%S')
+        end_str = now.strftime('%Y-%m-%d %H:%M:%S')
+        
+        logger.info(f"Updating current weather data from {start_str} to {end_str}")
+        
+        try:
+            api_data = self._make_api_request(start_str, end_str)
+            
+            # Process data for both dates that might be covered
+            today_str = get_date_string(now)
+            yesterday_str = get_date_string(now - timedelta(days=1))
+            
+            records = []
+            
+            # Try processing for today first
+            today_records = self._process_wind_data(api_data, today_str)
+            records.extend(today_records)
+            
+            # If we're early in the day, might have yesterday's data too
+            if now.hour < 4:  # Early morning, check for late night data from yesterday
+                yesterday_records = self._process_wind_data(api_data, yesterday_str)
+                records.extend(yesterday_records)
+            
+            logger.info(f"Updated with {len(records)} recent weather records")
+            return records
+            
+        except Exception as e:
+            logger.error(f"Failed to update current weather data: {e}")
+            raise
+    
+    def get_latest_weather_data(self, hours_back: int = 6) -> List[Dict]:
+        """
+        Get recent weather data for the last N hours (optimized for updates)
+        
+        Args:
+            hours_back (int): Number of hours to look back (default 6)
+            
+        Returns:
+            List[Dict]: Recent weather data records
+        """
+        now = get_morrison_now()
+        start_time = now - timedelta(hours=hours_back)
+        
+        start_str = start_time.strftime('%Y-%m-%d %H:%M:%S')
+        end_str = now.strftime('%Y-%m-%d %H:%M:%S')
+        
+        logger.info(f"Fetching latest weather data from {start_str} to {end_str}")
+        
+        try:
+            api_data = self._make_api_request(start_str, end_str)
+            
+            # Process data for all dates that might be covered
+            records = []
+            dates_to_check = set()
+            
+            # Determine which dates to process based on time range
+            current_time = start_time
+            while current_time <= now:
+                dates_to_check.add(get_date_string(current_time))
+                current_time += timedelta(hours=12)  # Check every 12 hours to catch date changes
+            
+            for date_str in dates_to_check:
+                date_records = self._process_wind_data(api_data, date_str)
+                records.extend(date_records)
+            
+            logger.info(f"Retrieved {len(records)} records from last {hours_back} hours")
+            return records
+            
+        except Exception as e:
+            logger.error(f"Failed to get latest weather data: {e}")
+            raise

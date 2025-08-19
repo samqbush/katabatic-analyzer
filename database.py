@@ -94,7 +94,12 @@ class WindDatabase:
                     expected_direction_max INTEGER,
                     expected_strength TEXT,
                     weather_conditions TEXT,
-                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    version INTEGER DEFAULT 1,
+                    update_reason TEXT,
+                    previous_prediction_id INTEGER,
+                    is_latest_version INTEGER DEFAULT 1,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (previous_prediction_id) REFERENCES katabatic_predictions (id)
                 )
             ''')
             
@@ -148,6 +153,34 @@ class WindDatabase:
                 else:
                     cursor.execute(f'ALTER TABLE wind_data ADD COLUMN {col} REAL')
             
+            # Check for prediction versioning columns and add them if missing
+            cursor.execute("PRAGMA table_info(katabatic_predictions)")
+            prediction_columns = [row[1] for row in cursor.fetchall()]
+            
+            prediction_missing = []
+            expected_prediction_columns = [
+                ('version', 'INTEGER DEFAULT 1'),
+                ('update_reason', 'TEXT'),
+                ('previous_prediction_id', 'INTEGER'),
+                ('is_latest_version', 'INTEGER DEFAULT 1')
+            ]
+            
+            for col_name, col_def in expected_prediction_columns:
+                if col_name not in prediction_columns:
+                    prediction_missing.append((col_name, col_def))
+            
+            for col_name, col_def in prediction_missing:
+                logger.info(f"Migrating database: adding {col_name} column to katabatic_predictions")
+                cursor.execute(f'ALTER TABLE katabatic_predictions ADD COLUMN {col_name} {col_def}')
+                
+            # Update existing predictions to be version 1 and latest
+            if prediction_missing:
+                cursor.execute('''
+                    UPDATE katabatic_predictions 
+                    SET version = 1, is_latest_version = 1 
+                    WHERE version IS NULL OR is_latest_version IS NULL
+                ''')
+            
             # Migrate old katabatic_event column to new strong_wind_event column
             if 'is_strong_wind_event' in columns and 'is_strong_wind_event' not in columns:
                 logger.info("Migrating database: renaming is_strong_wind_event to is_strong_wind_event")
@@ -171,6 +204,9 @@ class WindDatabase:
             conn.execute('CREATE INDEX IF NOT EXISTS idx_predictions_target_date ON katabatic_predictions(target_date)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_predictions_confidence ON katabatic_predictions(confidence_level)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_predictions_timestamp ON katabatic_predictions(prediction_timestamp)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_predictions_version ON katabatic_predictions(version)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_predictions_latest ON katabatic_predictions(is_latest_version)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_predictions_target_latest ON katabatic_predictions(target_date, is_latest_version)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_verifications_prediction_id ON prediction_verifications(prediction_id)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_verifications_timestamp ON prediction_verifications(verification_timestamp)')
             
@@ -641,8 +677,9 @@ class WindDatabase:
                 (prediction_timestamp, target_date, confidence_level, katabatic_score, 
                  prediction_text, expected_peak_start, expected_peak_end, 
                  expected_direction_min, expected_direction_max, expected_strength, 
-                 weather_conditions, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 weather_conditions, version, update_reason, previous_prediction_id, 
+                 is_latest_version, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (
                 prediction_data['prediction_timestamp'],
                 prediction_data['target_date'],
@@ -655,6 +692,10 @@ class WindDatabase:
                 prediction_data.get('expected_direction_max'),
                 prediction_data.get('expected_strength'),
                 prediction_data.get('weather_conditions'),
+                prediction_data.get('version', 1),
+                prediction_data.get('update_reason'),
+                prediction_data.get('previous_prediction_id'),
+                prediction_data.get('is_latest_version', 1),
                 datetime.now().isoformat()
             ))
             prediction_id = cursor.lastrowid
@@ -687,6 +728,93 @@ class WindDatabase:
             
         logger.info(f"Found {len(df)} predictions needing verification")
         return df
+    
+    def get_prediction_versions(self, target_date: str) -> pd.DataFrame:
+        """
+        Get all prediction versions for a specific target date
+        
+        Args:
+            target_date (str): Target date in YYYY-MM-DD format
+            
+        Returns:
+            pd.DataFrame: All prediction versions for the target date
+        """
+        query = '''
+            SELECT 
+                p.id,
+                p.prediction_timestamp,
+                p.target_date,
+                p.confidence_level,
+                p.katabatic_score,
+                p.prediction_text,
+                p.version,
+                p.update_reason,
+                p.is_latest_version,
+                p.weather_conditions,
+                v.accuracy_score,
+                CASE WHEN v.id IS NOT NULL THEN 'Verified' ELSE 'Pending' END as verification_status
+            FROM katabatic_predictions p
+            LEFT JOIN prediction_verifications v ON p.id = v.prediction_id
+            WHERE p.target_date = ?
+            ORDER BY p.version ASC
+        '''
+        
+        with self._get_connection() as conn:
+            df = pd.read_sql_query(query, conn, params=[target_date])
+            
+        return df
+    
+    def mark_prediction_as_outdated(self, prediction_id: int):
+        """
+        Mark a prediction as no longer the latest version
+        
+        Args:
+            prediction_id (int): ID of prediction to mark as outdated
+        """
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                UPDATE katabatic_predictions 
+                SET is_latest_version = 0
+                WHERE id = ?
+            ''', (prediction_id,))
+            conn.commit()
+            
+        logger.info(f"Marked prediction {prediction_id} as outdated")
+    
+    def get_latest_prediction_for_date(self, target_date: str) -> Optional[pd.Series]:
+        """
+        Get the latest prediction version for a specific target date
+        
+        Args:
+            target_date (str): Target date in YYYY-MM-DD format
+            
+        Returns:
+            Optional[pd.Series]: Latest prediction or None if not found
+        """
+        query = '''
+            SELECT 
+                p.id,
+                p.prediction_timestamp,
+                p.target_date,
+                p.confidence_level,
+                p.katabatic_score,
+                p.prediction_text,
+                p.version,
+                p.update_reason,
+                p.weather_conditions
+            FROM katabatic_predictions p
+            WHERE p.target_date = ? AND p.is_latest_version = 1
+            ORDER BY p.version DESC
+            LIMIT 1
+        '''
+        
+        with self._get_connection() as conn:
+            df = pd.read_sql_query(query, conn, params=[target_date])
+            
+        if df.empty:
+            return None
+        return df.iloc[0]
     
     def insert_prediction_verification(self, verification_data: Dict) -> int:
         """
@@ -806,12 +934,15 @@ class WindDatabase:
                 p.prediction_text,
                 p.expected_peak_start,
                 p.expected_peak_end,
+                p.version,
+                p.update_reason,
                 v.actual_peak_detected,
                 v.accuracy_score,
                 v.verification_notes,
                 CASE WHEN v.id IS NOT NULL THEN 'Verified' ELSE 'Pending' END as verification_status
             FROM katabatic_predictions p
             LEFT JOIN prediction_verifications v ON p.id = v.prediction_id
+            WHERE p.is_latest_version = 1
             ORDER BY p.prediction_timestamp DESC
             LIMIT ?
         '''

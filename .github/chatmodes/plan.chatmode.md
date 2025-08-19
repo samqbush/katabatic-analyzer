@@ -1,6 +1,6 @@
 ---
 description: 'Generate comprehensive implementation plans for features, refactoring, and bug fixes without making code changes.'
-tools: ['codebase', 'usages', 'vscodeAPI', 'think', 'problems', 'changes', 'fetch', 'findTestFiles', 'searchResults', 'githubRepo', 'extensions', 'editFiles', 'search', 'runCommands']
+tools: ['codebase', 'usages', 'vscodeAPI', 'think', 'problems', 'changes', 'fetch', 'findTestFiles', 'searchResults', 'githubRepo', 'extensions', 'editFiles', 'search', 'runCommands', 'get_file_contents']
 ---
 
 Activate planning mode.

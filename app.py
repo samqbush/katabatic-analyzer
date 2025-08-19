@@ -1250,13 +1250,315 @@ class WindAnalyzerDashboard:
                     st.markdown(f"**Target Date:**  \n📅 {prediction_date}")
                     st.markdown(f"**Verification:**  \n📝 {verification_note}")
                 
-                # Prediction confidence breakdown
+                # Prediction confidence breakdown with update controls
                 prediction_time = prediction.get('prediction_time', 'Unknown')
-                st.info(f"""
-                **📊 Prediction Details:**  
-                **Made:** {prediction_time[:19]} | **Score:** {score}/10 ({percentage}%) | **Target:** {prediction_date}  
-                **🎯 Track this prediction to verify accuracy and improve the model!**
-                """)
+                prediction_date = prediction.get('date_predicted_for', 'Unknown')
+                
+                # Calculate prediction age
+                try:
+                    pred_dt = datetime.strptime(prediction_time[:19], '%Y-%m-%dT%H:%M:%S')
+                    pred_age_hours = (datetime.now() - pred_dt).total_seconds() / 3600
+                    
+                    # Determine staleness level
+                    if pred_age_hours > 8:
+                        age_color = "🔴"
+                        age_status = "Very Stale"
+                    elif pred_age_hours > 4:
+                        age_color = "🟡"
+                        age_status = "Getting Stale"
+                    elif pred_age_hours > 2:
+                        age_color = "🟠"
+                        age_status = "Moderately Fresh"
+                    else:
+                        age_color = "🟢"
+                        age_status = "Fresh"
+                        
+                    age_display = f"{age_color} {age_status} ({pred_age_hours:.1f}h old)"
+                except:
+                    age_display = "❓ Unknown age"
+                    pred_age_hours = 0
+                
+                # Show prediction details with age indicator
+                detail_col1, detail_col2 = st.columns([3, 1])
+                
+                with detail_col1:
+                    st.info(f"""
+                    **📊 Prediction Details:**  
+                    **Made:** {prediction_time[:19]} | **Age:** {age_display}  
+                    **Score:** {score}/10 ({percentage}%) | **Target:** {prediction_date}  
+                    **🎯 Track this prediction to verify accuracy and improve the model!**
+                    """)
+                
+                with detail_col2:
+                    # Update prediction button with smart recommendations
+                    from weather_analysis_summary import WeatherAnalysisSummary
+                    analyzer = WeatherAnalysisSummary()
+                    update_rec = analyzer.should_update_prediction(prediction)
+                    
+                    # Show update recommendation
+                    if update_rec['should_update']:
+                        if update_rec['priority'] == 'high':
+                            st.error(f"⚠️ **Update Recommended!**")
+                        elif update_rec['priority'] == 'medium':
+                            st.warning(f"🔄 **Update Suggested**")
+                        else:
+                            st.info(f"💡 **Update Available**")
+                        
+                        st.write(update_rec['recommendation'])
+                    else:
+                        st.success("✅ **Prediction Current**")
+                    
+                    # Update button
+                    if st.button("🔄 Update Prediction", type="primary", help="Generate updated prediction with latest weather data"):
+                        # Create progress tracking
+                        progress_container = st.container()
+                        progress_bar = progress_container.progress(0)
+                        status_text = progress_container.empty()
+                        
+                        try:
+                            # Step 1: Fetch weather data
+                            status_text.info("📡 Step 1/4: Collecting fresh weather data from API...")
+                            progress_bar.progress(25)
+                            
+                            # Get fresh weather analysis - this will now actually collect fresh data
+                            from weather_analysis_summary import get_dashboard_summary
+                            
+                            # Step 2: Analyze conditions
+                            status_text.info("🔬 Step 2/4: Analyzing updated weather conditions...")
+                            progress_bar.progress(50)
+                            
+                            # Force fresh data collection and analysis
+                            fresh_summary = get_dashboard_summary(force_fresh=True)
+                            
+                            if 'katabatic_prediction' in fresh_summary:
+                                # Step 3: Compare predictions
+                                status_text.info("⚖️ Step 3/4: Comparing with existing prediction...")
+                                progress_bar.progress(75)
+                                
+                                new_prediction = fresh_summary['katabatic_prediction']
+                                
+                                # Compare predictions to see if update is worthwhile
+                                comparison = analyzer.compare_predictions(prediction, new_prediction)
+                                
+                                if comparison['worth_updating']:
+                                    # Step 4: Create updated prediction
+                                    status_text.info("💾 Step 4/4: Storing updated prediction...")
+                                    progress_bar.progress(90)
+                                    
+                                    # Create updated prediction
+                                    from prediction_tracker import PredictionTracker
+                                    tracker = PredictionTracker()
+                                    
+                                    # Generate detailed update reason
+                                    reasons = []
+                                    if comparison['score_change'] != 0:
+                                        reasons.append(f"Score change: {comparison['old_score']} → {comparison['new_score']}")
+                                    if comparison['confidence_changed']:
+                                        reasons.append(f"Confidence: {comparison['old_confidence']} → {comparison['new_confidence']}")
+                                    if pred_age_hours > 6:
+                                        reasons.append(f"Prediction age: {pred_age_hours:.1f} hours")
+                                    if comparison.get('factors_changed'):
+                                        reasons.append("Weather factors changed")
+                                    
+                                    reason = "; ".join(reasons) if reasons else "Manual update requested"
+                                    
+                                    # Store updated prediction
+                                    new_id = tracker.update_prediction(new_prediction, reason)
+                                    
+                                    # Complete progress
+                                    progress_bar.progress(100)
+                                    status_text.empty()
+                                    progress_container.empty()
+                                    
+                                    # Show success message with detailed changes
+                                    if comparison['significance_level'] == 'high':
+                                        st.success(f"🎯 **Major Update Applied!**")
+                                    elif comparison['significance_level'] == 'medium':
+                                        st.success(f"✅ **Prediction Updated!**")
+                                    else:
+                                        st.success(f"✅ **Minor Update Applied**")
+                                    
+                                    st.info(f"**Changes:** {comparison['summary']}")
+                                    st.info(f"**Reason:** {reason}")
+                                    st.info(f"🔄 **Fresh Data:** Updated with latest weather conditions from API")
+                                    
+                                    # Show improvement/degradation context
+                                    score_change = comparison['score_change']
+                                    if score_change > 0:
+                                        st.success(f"📈 **Conditions Improved:** Katabatic potential increased by {score_change} points")
+                                    elif score_change < 0:
+                                        st.warning(f"📉 **Conditions Weakened:** Katabatic potential decreased by {abs(score_change)} points")
+                                    
+                                    # Refresh the page to show updated prediction
+                                    st.rerun()
+                                else:
+                                    # Complete progress
+                                    progress_bar.progress(100)
+                                    status_text.empty()
+                                    progress_container.empty()
+                                    
+                                    # Not worth updating
+                                    st.info("🔍 **No Significant Changes Detected**")
+                                    st.write(f"Fresh weather data analyzed - conditions remain similar to existing prediction:")
+                                    st.write(f"• {comparison['summary']}")
+                                    
+                                    if comparison['score_change'] == 0:
+                                        st.write("• Weather conditions are stable")
+                                    else:
+                                        st.write(f"• Score difference ({comparison['score_change']} points) is within normal variation")
+                                    
+                                    st.success("✅ Checked latest conditions - existing prediction is still accurate")
+                            else:
+                                progress_bar.progress(100)
+                                status_text.empty()
+                                progress_container.empty()
+                                st.error("❌ Could not generate updated prediction - no weather data available")
+                                
+                        except Exception as e:
+                            progress_bar.progress(100)
+                            status_text.empty()
+                            progress_container.empty()
+                            st.error(f"❌ Failed to update prediction: {str(e)}")
+                            logger.error(f"Prediction update error: {e}")
+                    
+                    # View prediction history button
+                    if st.button("📊 View History", help="View all prediction versions for this date"):
+                        st.session_state.show_prediction_history = True
+                
+                # Show prediction history if requested
+                if st.session_state.get('show_prediction_history', False):
+                    with st.expander("📊 Prediction Evolution History", expanded=True):
+                        try:
+                            from prediction_tracker import PredictionTracker
+                            tracker = PredictionTracker()
+                            versions = tracker.get_prediction_versions(prediction_date)
+                            
+                            if not versions.empty:
+                                st.markdown(f"### All Predictions for {prediction_date}")
+                                
+                                # Format for display
+                                display_versions = versions.copy()
+                                display_versions['prediction_timestamp'] = pd.to_datetime(display_versions['prediction_timestamp']).dt.strftime('%m/%d %H:%M')
+                                display_versions['score_change'] = display_versions['katabatic_score'].diff().fillna(0).astype(int)
+                                display_versions['is_current'] = display_versions['is_latest_version'].map({1: '✅ Current', 0: ''})
+                                
+                                # Select columns for display
+                                history_columns = {
+                                    'version': 'v',
+                                    'prediction_timestamp': 'Made',
+                                    'katabatic_score': 'Score',
+                                    'score_change': 'Δ',
+                                    'confidence_level': 'Confidence',
+                                    'update_reason': 'Reason',
+                                    'is_current': 'Status'
+                                }
+                                
+                                display_versions = display_versions[list(history_columns.keys())].rename(columns=history_columns)
+                                
+                                st.dataframe(
+                                    display_versions,
+                                    column_config={
+                                        'Score': st.column_config.NumberColumn('Score', format="%d/10"),
+                                        'Δ': st.column_config.NumberColumn('Δ', format="%+d", help="Score change from previous version")
+                                    },
+                                    hide_index=True,
+                                    use_container_width=True
+                                )
+                                
+                                # Summary of changes
+                                if len(versions) > 1:
+                                    first_score = versions.iloc[0]['katabatic_score']
+                                    last_score = versions.iloc[-1]['katabatic_score']
+                                    total_change = last_score - first_score
+                                    
+                                    if total_change > 0:
+                                        st.success(f"📈 **Net Change:** Score improved by {total_change} points over {len(versions)} versions")
+                                    elif total_change < 0:
+                                        st.warning(f"📉 **Net Change:** Score decreased by {abs(total_change)} points over {len(versions)} versions")
+                                    else:
+                                        st.info(f"➡️ **Net Change:** Score remained stable over {len(versions)} versions")
+                                
+                                # Export prediction history
+                                if len(versions) > 1:
+                                    st.markdown("---")
+                                    col1, col2 = st.columns(2)
+                                    
+                                    with col1:
+                                        if st.button("📥 Export History (CSV)", help="Download prediction history as CSV"):
+                                            # Prepare export data
+                                            export_df = versions.copy()
+                                            export_df['prediction_timestamp'] = pd.to_datetime(export_df['prediction_timestamp']).dt.strftime('%Y-%m-%d %H:%M:%S')
+                                            
+                                            # Add calculated fields
+                                            export_df['score_change'] = export_df['katabatic_score'].diff().fillna(0).astype(int)
+                                            export_df['is_current'] = export_df['is_latest_version'].map({1: 'Yes', 0: 'No'})
+                                            
+                                            # Reorder columns
+                                            export_columns = [
+                                                'target_date', 'version', 'prediction_timestamp', 
+                                                'katabatic_score', 'score_change', 'confidence_level',
+                                                'update_reason', 'prediction_text', 'is_current',
+                                                'verification_status', 'accuracy_score'
+                                            ]
+                                            export_df = export_df[export_columns]
+                                            
+                                            # Convert to CSV
+                                            csv = export_df.to_csv(index=False)
+                                            
+                                            # Download button
+                                            filename = f"prediction_history_{prediction_date}.csv"
+                                            st.download_button(
+                                                label="💾 Download CSV",
+                                                data=csv,
+                                                file_name=filename,
+                                                mime='text/csv',
+                                                help=f"Download complete prediction evolution for {prediction_date}"
+                                            )
+                                    
+                                    with col2:
+                                        if st.button("📊 Export Analysis (JSON)", help="Download detailed prediction analysis"):
+                                            # Create comprehensive analysis export
+                                            analysis_data = {
+                                                'target_date': prediction_date,
+                                                'export_timestamp': datetime.now().isoformat(),
+                                                'summary': {
+                                                    'total_versions': len(versions),
+                                                    'first_prediction': versions.iloc[0]['prediction_timestamp'],
+                                                    'latest_prediction': versions.iloc[-1]['prediction_timestamp'],
+                                                    'score_range': {
+                                                        'min': int(versions['katabatic_score'].min()),
+                                                        'max': int(versions['katabatic_score'].max()),
+                                                        'final': int(versions.iloc[-1]['katabatic_score'])
+                                                    },
+                                                    'net_change': int(versions.iloc[-1]['katabatic_score'] - versions.iloc[0]['katabatic_score']),
+                                                    'confidence_levels': versions['confidence_level'].unique().tolist()
+                                                },
+                                                'versions': versions.to_dict('records'),
+                                                'update_reasons': versions['update_reason'].dropna().unique().tolist()
+                                            }
+                                            
+                                            # Convert to JSON
+                                            import json
+                                            json_data = json.dumps(analysis_data, indent=2)
+                                            
+                                            # Download button
+                                            filename = f"prediction_analysis_{prediction_date}.json"
+                                            st.download_button(
+                                                label="💾 Download JSON",
+                                                data=json_data,
+                                                file_name=filename,
+                                                mime='application/json',
+                                                help=f"Download comprehensive analysis for {prediction_date}"
+                                            )
+                            else:
+                                st.info("No prediction history available for this date.")
+                        except Exception as e:
+                            st.error(f"Error loading prediction history: {e}")
+                    
+                    # Button to close history
+                    if st.button("❌ Close History"):
+                        st.session_state.show_prediction_history = False
+                        st.rerun()
             
             # Add expandable section with technical details
             with st.expander("🔧 Prediction Data Sources & Analysis"):

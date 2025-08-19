@@ -9,7 +9,12 @@ from datetime import datetime, timedelta
 import json
 import pandas as pd
 from config import DATABASE_PATH
+from typing import Dict, List
+import logging
 import os
+
+# Set up logging
+logger = logging.getLogger(__name__)
 
 class WeatherAnalysisSummary:
     def __init__(self):
@@ -552,12 +557,321 @@ class WeatherAnalysisSummary:
         
         conn.close()
         return prediction
+    
+    def get_weather_data_age(self) -> Dict:
+        """
+        Get the age of weather data in hours for current wind data
+        
+        Returns:
+            Dict: Weather data age information
+        """
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        # Check wind_data table which contains current Ecowitt data
+        cursor.execute("""
+            SELECT 
+                'wind_data' as source,
+                MAX(datetime_local) as latest_data,
+                COUNT(*) as total_records
+            FROM wind_data 
+        """)
+        
+        data_age = {}
+        now = datetime.now()
+        
+        row = cursor.fetchone()
+        if row:
+            source, latest_data, total_records = row
+            if latest_data:
+                try:
+                    # Parse the datetime string (Ecowitt format: 2025-08-19T08:25:00-06:00)
+                    latest_dt = datetime.fromisoformat(latest_data[:19])  # Remove timezone for comparison
+                    # Calculate age in hours
+                    age_hours = (now - latest_dt).total_seconds() / 3600
+                    
+                    data_age['current_weather'] = {
+                        'latest_data': latest_data,
+                        'age_hours': round(age_hours, 1),
+                        'total_records': total_records,
+                        'is_stale': age_hours > 2,  # Consider stale if >2 hours old
+                        'is_very_stale': age_hours > 6  # Very stale if >6 hours old
+                    }
+                except Exception as e:
+                    logger.warning(f"Could not parse datetime {latest_data}: {e}")
+                    data_age['current_weather'] = {
+                        'latest_data': latest_data,
+                        'age_hours': float('inf'),
+                        'total_records': total_records,
+                        'is_stale': True,
+                        'is_very_stale': True
+                    }
+            else:
+                data_age['current_weather'] = {
+                    'latest_data': None,
+                    'age_hours': float('inf'),
+                    'total_records': total_records,
+                    'is_stale': True,
+                    'is_very_stale': True
+                }
+        
+        conn.close()
+        return data_age
+    
+    def is_weather_data_stale(self, max_age_hours: float = 2.0) -> bool:
+        """
+        Check if weather data is considered stale
+        
+        Args:
+            max_age_hours (float): Maximum age in hours before data is considered stale
+            
+        Returns:
+            bool: True if weather data is stale
+        """
+        data_age = self.get_weather_data_age()
+        
+        # Check if current weather data is stale
+        current_weather = data_age.get('current_weather', {})
+        return current_weather.get('age_hours', float('inf')) > max_age_hours
+    
+    def should_update_prediction(self, current_prediction: Dict = None) -> Dict:
+        """
+        Determine if a prediction should be updated based on various factors
+        
+        Args:
+            current_prediction (Dict): Current prediction data
+            
+        Returns:
+            Dict: Update recommendation with reasoning
+        """
+        reasons = []
+        should_update = False
+        priority = 'low'
+        
+        # Check weather data age
+        data_age = self.get_weather_data_age()
+        current_age = data_age.get('current_weather', {}).get('age_hours', 0)
+        
+        if current_age > 6:
+            reasons.append(f"Weather data is {current_age:.1f} hours old")
+            should_update = True
+            priority = 'high'
+        elif current_age > 2:
+            reasons.append(f"Weather data is {current_age:.1f} hours old (getting stale)")
+            should_update = True
+            priority = 'medium'
+        elif current_age > 1:
+            reasons.append(f"Weather data is {current_age:.1f} hours old")
+            
+        # Check if we have a current prediction
+        if current_prediction:
+            pred_time = current_prediction.get('prediction_time', '')
+            try:
+                pred_dt = datetime.fromisoformat(pred_time[:19])  # Remove timezone if present
+                pred_age_hours = (datetime.now() - pred_dt).total_seconds() / 3600
+                
+                if pred_age_hours > 8:
+                    reasons.append(f"Prediction is {pred_age_hours:.1f} hours old")
+                    should_update = True
+                    priority = 'high'
+                elif pred_age_hours > 4:
+                    reasons.append(f"Prediction is {pred_age_hours:.1f} hours old")
+                    should_update = True
+                    if priority == 'low':
+                        priority = 'medium'
+            except Exception as e:
+                logger.warning(f"Could not parse prediction time {pred_time}: {e}")
+                reasons.append("Cannot determine prediction age")
+        
+        # Check for significant weather changes (if we can compare)
+        if current_prediction:
+            try:
+                current_score = self._calculate_current_katabatic_score(sqlite3.connect(self.db_path).cursor())
+                old_score = current_prediction.get('katabatic_score', 0)
+                score_diff = abs(current_score.get('score', 0) - old_score)
+                
+                if score_diff >= 3:
+                    reasons.append(f"Katabatic score changed significantly ({old_score} -> {current_score.get('score', 0)})")
+                    should_update = True
+                    priority = 'high'
+                elif score_diff >= 1:
+                    reasons.append(f"Katabatic score changed moderately ({old_score} -> {current_score.get('score', 0)})")
+                    if priority == 'low':
+                        priority = 'medium'
+            except Exception as e:
+                logger.warning(f"Could not compare prediction scores: {e}")
+        
+        return {
+            'should_update': should_update,
+            'priority': priority,
+            'reasons': reasons,
+            'weather_data_age': data_age,
+            'recommendation': self._format_update_recommendation(should_update, priority, reasons)
+        }
+    
+    def _format_update_recommendation(self, should_update: bool, priority: str, reasons: List[str]) -> str:
+        """Format update recommendation message"""
+        if not should_update:
+            return "Prediction is current - no update needed"
+        
+        priority_emoji = {'low': '🔍', 'medium': '⚠️', 'high': '🚨'}
+        emoji = priority_emoji.get(priority, '📋')
+        
+        reason_text = "; ".join(reasons)
+        return f"{emoji} Update recommended ({priority} priority): {reason_text}"
+    
+    def compare_predictions(self, old_prediction: Dict, new_prediction: Dict) -> Dict:
+        """
+        Compare two predictions to determine if an update is meaningful
+        
+        Args:
+            old_prediction (Dict): Previous prediction
+            new_prediction (Dict): New prediction
+            
+        Returns:
+            Dict: Comparison results with significance analysis
+        """
+        changes = {}
+        is_significant = False
+        significance_level = 'none'
+        
+        # Compare scores
+        old_score = old_prediction.get('katabatic_score', 0)
+        new_score = new_prediction.get('katabatic_score', 0)
+        score_change = new_score - old_score
+        
+        changes['score_change'] = score_change
+        changes['old_score'] = old_score
+        changes['new_score'] = new_score
+        
+        if abs(score_change) >= 3:
+            is_significant = True
+            significance_level = 'high'
+            changes['score_significance'] = 'Major change'
+        elif abs(score_change) >= 2:
+            is_significant = True
+            significance_level = 'medium'
+            changes['score_significance'] = 'Significant change'
+        elif abs(score_change) >= 1:
+            significance_level = 'low'
+            changes['score_significance'] = 'Minor change'
+        else:
+            changes['score_significance'] = 'No meaningful change'
+        
+        # Compare confidence levels
+        old_confidence = old_prediction.get('confidence', 'UNKNOWN')
+        new_confidence = new_prediction.get('confidence', 'UNKNOWN')
+        
+        if old_confidence != new_confidence:
+            is_significant = True
+            if significance_level == 'none':
+                significance_level = 'medium'
+            changes['confidence_changed'] = True
+            changes['old_confidence'] = old_confidence
+            changes['new_confidence'] = new_confidence
+        else:
+            changes['confidence_changed'] = False
+        
+        # Compare factors (if available)
+        old_factors = set(old_prediction.get('factors', []))
+        new_factors = set(new_prediction.get('factors', []))
+        
+        added_factors = new_factors - old_factors
+        removed_factors = old_factors - new_factors
+        
+        if added_factors or removed_factors:
+            changes['factors_changed'] = True
+            changes['added_factors'] = list(added_factors)
+            changes['removed_factors'] = list(removed_factors)
+            
+            if len(added_factors) + len(removed_factors) >= 2:
+                is_significant = True
+                if significance_level == 'none':
+                    significance_level = 'medium'
+        else:
+            changes['factors_changed'] = False
+        
+        # Generate summary
+        summary_parts = []
+        
+        if score_change > 0:
+            summary_parts.append(f"Score increased by {score_change} points")
+        elif score_change < 0:
+            summary_parts.append(f"Score decreased by {abs(score_change)} points")
+        else:
+            summary_parts.append("Score unchanged")
+        
+        if changes['confidence_changed']:
+            summary_parts.append(f"Confidence changed from {old_confidence} to {new_confidence}")
+        
+        if changes.get('factors_changed'):
+            if added_factors:
+                summary_parts.append(f"New factors: {', '.join(added_factors)}")
+            if removed_factors:
+                summary_parts.append(f"Removed factors: {', '.join(removed_factors)}")
+        
+        changes.update({
+            'is_significant': is_significant,
+            'significance_level': significance_level,
+            'summary': '; '.join(summary_parts),
+            'worth_updating': is_significant or abs(score_change) >= 1
+        })
+        
+        return changes
 
-def get_dashboard_summary():
-    """Main function to get weather analysis summary for dashboard"""
+def get_dashboard_summary(force_fresh: bool = False):
+    """
+    Main function to get weather analysis summary for dashboard
+    
+    Args:
+        force_fresh (bool): If True, collect fresh weather data before analysis
+    """
     try:
+        # If force_fresh is requested, collect latest weather data first
+        if force_fresh:
+            logger.info("Force fresh requested - collecting latest weather data")
+            try:
+                from data_collector import EcowittCollector
+                from database import WindDatabase
+                
+                collector = EcowittCollector()
+                db = WindDatabase()
+                
+                # Collect recent weather data (last 6 hours to ensure we have fresh data)
+                fresh_records = collector.get_latest_weather_data(hours_back=6)
+                
+                if fresh_records:
+                    # Insert the fresh data into database
+                    inserted_count = db.insert_wind_data(fresh_records)
+                    logger.info(f"Inserted {inserted_count} fresh weather records")
+                else:
+                    logger.warning("No fresh weather data retrieved")
+                    
+            except Exception as e:
+                logger.error(f"Failed to collect fresh weather data: {e}")
+                # Continue with existing data rather than failing completely
+        
         analyzer = WeatherAnalysisSummary()
         summary = analyzer.get_current_analysis_summary()
+        
+        # Add data freshness information
+        data_age = analyzer.get_weather_data_age()
+        summary['weather_data_age'] = data_age
+        summary['data_staleness'] = analyzer.should_update_prediction(summary.get('katabatic_prediction', {}))
+        
+        # Add smart update notifications
+        prediction = summary.get('katabatic_prediction', {})
+        if prediction:
+            update_analysis = analyzer.should_update_prediction(prediction)
+            if update_analysis['should_update'] and update_analysis['priority'] in ['high', 'medium']:
+                # Add to recommendations if update is suggested
+                recommendations = summary.get('recommendations', [])
+                recommendations.insert(0, {
+                    'title': 'Prediction Update Available',
+                    'message': update_analysis['recommendation'],
+                    'priority': update_analysis['priority']
+                })
+                summary['recommendations'] = recommendations
         
         # Auto-store prediction if it exists and hasn't been stored today
         if 'katabatic_prediction' in summary:

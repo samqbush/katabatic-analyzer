@@ -46,6 +46,63 @@ class PredictionTracker:
         if existing_id:
             logger.info(f"Duplicate prediction prevented - using existing prediction ID {existing_id} for {target_date}")
             return existing_id
+        # Prepare prediction data for storage
+        prediction_data = self._prepare_prediction_data(prediction)
+        
+        return self.db.insert_katabatic_prediction(prediction_data)
+    
+    def update_prediction(self, prediction: Dict, update_reason: str = "Manual update") -> int:
+        """
+        Create an updated version of a prediction for the same target date
+        
+        Args:
+            prediction (Dict): New prediction data
+            update_reason (str): Reason for the update
+            
+        Returns:
+            int: ID of the new prediction version
+        """
+        target_date = prediction.get('date_predicted_for')
+        
+        # Get the current latest prediction for this target date
+        current_prediction = self.db.get_latest_prediction_for_date(target_date)
+        
+        if current_prediction is not None:
+            # Mark current prediction as no longer latest
+            self.db.mark_prediction_as_outdated(current_prediction['id'])
+            
+            # Create new version
+            new_version = current_prediction['version'] + 1
+            previous_id = current_prediction['id']
+            
+            logger.info(f"Updating prediction for {target_date}: v{current_prediction['version']} -> v{new_version}")
+        else:
+            # This is the first prediction for this date
+            new_version = 1
+            previous_id = None
+            logger.info(f"Creating first prediction for {target_date}")
+        
+        # Prepare prediction data with versioning info
+        prediction_data = self._prepare_prediction_data(prediction)
+        prediction_data.update({
+            'version': new_version,
+            'update_reason': update_reason,
+            'previous_prediction_id': previous_id,
+            'is_latest_version': 1
+        })
+        
+        return self.db.insert_katabatic_prediction(prediction_data)
+    
+    def _prepare_prediction_data(self, prediction: Dict) -> Dict:
+        """
+        Prepare prediction data for storage (extracted from store_prediction for reuse)
+        
+        Args:
+            prediction (Dict): Raw prediction data
+            
+        Returns:
+            Dict: Prepared prediction data
+        """
         # Extract timing information from prediction
         expected_peak_start = None
         expected_peak_end = None
@@ -57,27 +114,25 @@ class PredictionTracker:
         if ' - ' in peak_timing:
             try:
                 start_str, end_str = peak_timing.split(' - ')
-                # Convert to 24-hour format
                 expected_peak_start = self._parse_time_to_24h(start_str.strip())
                 expected_peak_end = self._parse_time_to_24h(end_str.strip())
             except Exception as e:
                 logger.warning(f"Could not parse peak timing '{peak_timing}': {e}")
         
-        # Parse direction range (e.g., "225-315° (Westerly downslope)")
-        direction_str = prediction.get('expected_direction', '')
-        if '-' in direction_str and '°' in direction_str:
+        # Parse expected direction range
+        expected_direction = prediction.get('expected_direction', '')
+        if '°' in expected_direction and '-' in expected_direction:
             try:
-                # Extract just the numbers before the degree symbol
-                direction_part = direction_str.split('°')[0]
-                if '-' in direction_part:
-                    min_dir, max_dir = direction_part.split('-')
-                    expected_dir_min = int(min_dir.strip())
-                    expected_dir_max = int(max_dir.strip())
+                direction_str = expected_direction.replace('°', '').replace('(', '').replace(')', '')
+                if '-' in direction_str:
+                    parts = direction_str.split('-')
+                    if len(parts) == 2:
+                        expected_dir_min = int(parts[0].strip())
+                        expected_dir_max = int(parts[1].split()[0].strip())
             except Exception as e:
                 logger.warning(f"Could not parse direction range '{direction_str}': {e}")
         
-        # Prepare prediction data for storage
-        prediction_data = {
+        return {
             'prediction_timestamp': prediction.get('prediction_time', datetime.now().isoformat()),
             'target_date': prediction.get('date_predicted_for', get_date_string(get_morrison_now() + timedelta(days=1))),
             'confidence_level': prediction.get('confidence', 'UNKNOWN'),
@@ -95,8 +150,18 @@ class PredictionTracker:
                 'factors': prediction.get('factors', [])
             })
         }
+    
+    def get_prediction_versions(self, target_date: str) -> pd.DataFrame:
+        """
+        Get all versions of predictions for a target date
         
-        return self.db.insert_katabatic_prediction(prediction_data)
+        Args:
+            target_date (str): Target date in YYYY-MM-DD format
+            
+        Returns:
+            pd.DataFrame: All prediction versions
+        """
+        return self.db.get_prediction_versions(target_date)
     
     def _check_existing_prediction(self, target_date: str) -> Optional[int]:
         """
