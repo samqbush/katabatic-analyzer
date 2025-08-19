@@ -94,7 +94,7 @@ class WeatherAnalysisSummary:
     def _calculate_current_katabatic_score(self, cursor):
         """Calculate katabatic potential for recent conditions"""
         
-        # Get most recent hour of data for both locations
+        # Get most recent hour of data for both locations with full context
         cursor.execute("""
             SELECT 
                 location_key,
@@ -103,6 +103,7 @@ class WeatherAnalysisSummary:
                 windspeed_kph,
                 winddir,
                 cloudcover,
+                datetime,
                 strftime('%H', datetime) as hour
             FROM weather_data 
             WHERE datetime = (
@@ -120,17 +121,36 @@ class WeatherAnalysisSummary:
                 'factors': []
             }
         
-        # Organize by location
+        # Organize by location with enhanced context
         locations = {}
+        location_metadata = {
+            'morrison': {
+                'name': 'Morrison',
+                'elevation_ft': 5675,
+                'elevation_m': 1730,
+                'coordinates': '39.6425°N, 105.1928°W',
+                'description': 'Base station in valley'
+            },
+            'evergreen': {
+                'name': 'Evergreen', 
+                'elevation_ft': 7220,
+                'elevation_m': 2200,
+                'coordinates': '39.6383°N, 105.3131°W',
+                'description': 'Mountain station'
+            }
+        }
+        
         for row in data:
-            location_key, temp, pressure, wind_speed, wind_dir, cloud, hour = row
+            location_key, temp, pressure, wind_speed, wind_dir, cloud, datetime_str, hour = row
             locations[location_key] = {
                 'temp': temp,
                 'pressure': pressure,
                 'wind_speed': wind_speed,
                 'wind_dir': wind_dir,
                 'cloud': cloud,
-                'hour': int(hour)
+                'hour': int(hour),
+                'datetime': datetime_str,
+                'metadata': location_metadata.get(location_key, {})
             }
         
         if 'morrison' not in locations or 'evergreen' not in locations:
@@ -143,53 +163,231 @@ class WeatherAnalysisSummary:
         m_data = locations['morrison']
         e_data = locations['evergreen']
         
-        # Calculate katabatic score
+        # Calculate katabatic score with detailed breakdown
         score = 0
         factors = []
+        score_breakdown = {}
         
-        # Temperature inversion
+        # Temperature inversion (0-3 pts) with enhanced context
         temp_diff = e_data['temp'] - m_data['temp']
+        temp_points = 0
+        temp_description = f"Temperature difference: {temp_diff:.1f}°C"
+        
+        # Calculate data age in minutes
+        from datetime import datetime
+        try:
+            measurement_time = datetime.strptime(m_data['datetime'], '%Y-%m-%d %H:%M:%S')
+            data_age_minutes = int((datetime.now() - measurement_time).total_seconds() / 60)
+        except:
+            data_age_minutes = 0
+        
+        # Enhanced temperature context
+        elevation_diff = e_data['metadata'].get('elevation_ft', 0) - m_data['metadata'].get('elevation_ft', 0)
+        temp_context = {
+            'morrison_temp': f"{m_data['temp']:.1f}°C",
+            'evergreen_temp': f"{e_data['temp']:.1f}°C",
+            'measurement_time': m_data['datetime'],
+            'data_age_minutes': data_age_minutes,
+            'elevation_difference': f"{elevation_diff:,} ft ({e_data['metadata'].get('name', 'Mountain')} higher)",
+            'locations': f"{m_data['metadata'].get('name', 'Morrison')} ({m_data['metadata'].get('elevation_ft', 0):,} ft) vs {e_data['metadata'].get('name', 'Evergreen')} ({e_data['metadata'].get('elevation_ft', 0):,} ft)",
+            'data_source': 'Visual Crossing Weather API',
+            'measurement_method': 'Hourly temperature difference between stations',
+            'expected_inversion': 'Normal cooling rate: ~2°C per 1000ft elevation',
+            'actual_vs_expected': f"Expected: ~{elevation_diff * 2 / 1000:.1f}°C, Actual: {abs(temp_diff):.1f}°C"
+        }
+        
         if temp_diff < -2.0:
-            score += 3
+            temp_points = 3
             factors.append(f"Strong temperature inversion ({temp_diff:.1f}°C)")
+            temp_description = f"Strong inversion ({temp_diff:.1f}°C)"
+            temp_context['interpretation'] = 'Excellent for katabatic flow - cold air will drain downslope from mountains'
         elif temp_diff < -0.5:
-            score += 2
+            temp_points = 2
             factors.append(f"Moderate temperature inversion ({temp_diff:.1f}°C)")
+            temp_description = f"Moderate inversion ({temp_diff:.1f}°C)"
+            temp_context['interpretation'] = 'Good for katabatic flow - some cold air drainage expected'
         elif temp_diff < 0:
-            score += 1
+            temp_points = 1
             factors.append(f"Weak temperature inversion ({temp_diff:.1f}°C)")
+            temp_description = f"Weak inversion ({temp_diff:.1f}°C)"
+            temp_context['interpretation'] = 'Minimal katabatic potential - slight temperature difference'
+        else:
+            temp_description = f"No inversion ({temp_diff:.1f}°C)"
+            temp_context['interpretation'] = 'Poor for katabatic flow - mountains not cooler than valley'
         
-        # Pressure gradient
+        score += temp_points
+        score_breakdown['temperature_inversion'] = {
+            'points': temp_points,
+            'max': 3,
+            'description': temp_description,
+            'category': 'Temperature Inversion',
+            'context': temp_context
+        }
+        
+        # Pressure gradient (0-2 pts) with enhanced context
         press_diff = m_data['pressure'] - e_data['pressure']
+        pressure_points = 0
+        pressure_description = f"Pressure difference: {press_diff:.1f} mb"
+        
+        # Enhanced pressure context
+        pressure_context = {
+            'morrison_pressure': f"{m_data['pressure']:.1f} mb",
+            'evergreen_pressure': f"{e_data['pressure']:.1f} mb",
+            'measurement_time': m_data['datetime'],
+            'data_age_minutes': data_age_minutes,
+            'locations': f"{m_data['metadata'].get('name', 'Morrison')} vs {e_data['metadata'].get('name', 'Evergreen')}",
+            'data_source': 'Visual Crossing Weather API',
+            'measurement_method': 'Station pressure difference (not sea-level adjusted)',
+            'elevation_context': f"Higher pressure expected at lower elevation ({m_data['metadata'].get('name', 'Morrison')})",
+            'ideal_gradient': 'Need Morrison higher pressure for downslope flow'
+        }
+        
         if press_diff > 1.0:
-            score += 2
+            pressure_points = 2
             factors.append(f"Strong pressure gradient ({press_diff:.1f} mb)")
+            pressure_description = f"Strong gradient ({press_diff:.1f} mb)"
+            pressure_context['interpretation'] = 'Excellent pressure gradient drives strong katabatic flow from mountains'
         elif press_diff > 0.3:
-            score += 1
+            pressure_points = 1
             factors.append(f"Moderate pressure gradient ({press_diff:.1f} mb)")
+            pressure_description = f"Moderate gradient ({press_diff:.1f} mb)"
+            pressure_context['interpretation'] = 'Moderate pressure difference supports some katabatic flow'
+        else:
+            pressure_description = f"Weak gradient ({press_diff:.1f} mb)"
+            if press_diff < 0:
+                pressure_context['interpretation'] = 'Unfavorable pressure gradient - higher pressure in mountains opposes katabatic flow'
+            else:
+                pressure_context['interpretation'] = 'Minimal pressure difference - little pressure-driven flow'
         
-        # Clear skies
+        score += pressure_points
+        score_breakdown['pressure_gradient'] = {
+            'points': pressure_points,
+            'max': 2,
+            'description': pressure_description,
+            'category': 'Pressure Gradient',
+            'context': pressure_context
+        }
+        
+        # Clear skies (0-2 pts) with enhanced context
         avg_cloud = (m_data['cloud'] + e_data['cloud']) / 2
+        sky_points = 0
+        sky_description = f"Cloud cover: {avg_cloud:.0f}%"
+        
+        # Enhanced sky context
+        sky_context = {
+            'morrison_clouds': f"{m_data['cloud']:.0f}%",
+            'evergreen_clouds': f"{e_data['cloud']:.0f}%",
+            'average_clouds': f"{avg_cloud:.0f}%",
+            'measurement_time': m_data['datetime'],
+            'data_age_minutes': data_age_minutes,
+            'locations': f"Averaged between {m_data['metadata'].get('name', 'Morrison')} and {e_data['metadata'].get('name', 'Evergreen')}",
+            'data_source': 'Visual Crossing Weather API',
+            'measurement_method': 'Cloud cover percentage observation',
+            'radiative_cooling_requirement': 'Clear skies needed for effective nighttime cooling'
+        }
+        
         if avg_cloud < 15:
-            score += 2
+            sky_points = 2
             factors.append(f"Clear skies ({avg_cloud:.0f}% clouds)")
+            sky_description = f"Clear skies ({avg_cloud:.0f}% clouds)"
+            sky_context['interpretation'] = 'Excellent for radiative cooling - clear skies allow rapid heat loss after sunset'
         elif avg_cloud < 30:
-            score += 1
+            sky_points = 1
             factors.append(f"Mostly clear ({avg_cloud:.0f}% clouds)")
+            sky_description = f"Mostly clear ({avg_cloud:.0f}% clouds)"
+            sky_context['interpretation'] = 'Good for radiative cooling - some clouds but still allows significant heat loss'
+        else:
+            sky_description = f"Cloudy ({avg_cloud:.0f}% clouds)"
+            sky_context['interpretation'] = 'Poor for radiative cooling - clouds trap heat and prevent temperature inversion formation'
         
-        # Nighttime hours
+        score += sky_points
+        score_breakdown['clear_skies'] = {
+            'points': sky_points,
+            'max': 2,
+            'description': sky_description,
+            'category': 'Clear Skies',
+            'context': sky_context
+        }
+        
+        # Timing (0-2 pts) with enhanced context
         current_hour = m_data['hour']
-        if 21 <= current_hour or current_hour <= 5:
-            score += 2
-            factors.append("Nighttime (peak katabatic hours)")
-        elif 6 <= current_hour <= 8 or 18 <= current_hour <= 20:
-            score += 1
-            factors.append("Transition hours")
+        timing_points = 0
+        timing_description = f"Current time: {current_hour:02d}:00"
         
-        # Wind activity
+        # Enhanced timing context
+        timing_context = {
+            'current_hour': f"{current_hour:02d}:00 MT",
+            'measurement_time': m_data['datetime'],
+            'data_age_minutes': data_age_minutes,
+            'timezone': 'Mountain Time (America/Denver)',
+            'katabatic_physics': 'Katabatic winds form after sunset when radiative cooling creates temperature inversions',
+            'peak_hours': '9 PM - 5 AM (strongest after midnight)',
+            'transition_hours': '6-8 AM (morning residual), 6-8 PM (evening onset)'
+        }
+        
+        if 21 <= current_hour or current_hour <= 5:
+            timing_points = 2
+            factors.append("Nighttime (peak katabatic hours)")
+            timing_description = "Peak katabatic hours"
+            timing_context['interpretation'] = 'Optimal timing - nighttime hours when katabatic winds are strongest due to maximum radiative cooling'
+        elif 6 <= current_hour <= 8 or 18 <= current_hour <= 20:
+            timing_points = 1
+            factors.append("Transition hours")
+            timing_description = "Transition hours"
+            if 6 <= current_hour <= 8:
+                timing_context['interpretation'] = 'Morning transition - residual katabatic effects may persist from overnight cooling'
+            else:
+                timing_context['interpretation'] = 'Evening transition - katabatic development may begin as surface cooling starts after sunset'
+        else:
+            timing_description = "Daytime hours"
+            timing_context['interpretation'] = 'Poor timing - daytime heating prevents katabatic flow formation, expect upslope (anabatic) winds instead'
+        
+        score += timing_points
+        score_breakdown['timing'] = {
+            'points': timing_points,
+            'max': 2,
+            'description': timing_description,
+            'category': 'Timing',
+            'context': timing_context
+        }
+        
+        # Wind activity (0-1 pt) with enhanced context
+        wind_points = 0
+        wind_description = f"Wind speed: {m_data['wind_speed']:.1f} km/h"
+        
+        # Enhanced wind context
+        wind_context = {
+            'current_speed': f"{m_data['wind_speed']:.1f} km/h ({m_data['wind_speed'] * 0.621371:.1f} mph)",
+            'current_direction': f"{m_data['wind_dir']:.0f}° ({'N' if 337.5 <= m_data['wind_dir'] or m_data['wind_dir'] < 22.5 else 'NE' if m_data['wind_dir'] < 67.5 else 'E' if m_data['wind_dir'] < 112.5 else 'SE' if m_data['wind_dir'] < 157.5 else 'S' if m_data['wind_dir'] < 202.5 else 'SW' if m_data['wind_dir'] < 247.5 else 'W' if m_data['wind_dir'] < 292.5 else 'NW'})",
+            'measurement_location': f"{m_data['metadata'].get('name', 'Morrison')} ({m_data['metadata'].get('elevation_ft', 0):,} ft)",
+            'measurement_time': m_data['datetime'],
+            'data_age_minutes': data_age_minutes,
+            'data_source': 'Visual Crossing Weather API',
+            'katabatic_direction_range': '225-315° (SW to NW - downslope from mountains)',
+            'is_katabatic_direction': 225 <= m_data['wind_dir'] <= 315,
+            'minimum_threshold': '8 km/h (5 mph) for meaningful wind activity'
+        }
+        
         if m_data['wind_speed'] > 8:
-            score += 1
+            wind_points = 1
             factors.append(f"Active winds ({m_data['wind_speed']:.1f} km/h)")
+            wind_description = f"Active winds ({m_data['wind_speed']:.1f} km/h)"
+            if 225 <= m_data['wind_dir'] <= 315:
+                wind_context['interpretation'] = 'Excellent - active winds from katabatic direction indicate downslope flow is occurring'
+            else:
+                wind_context['interpretation'] = 'Good wind activity but direction suggests synoptic (regional) rather than katabatic flow'
+        else:
+            wind_description = f"Light winds ({m_data['wind_speed']:.1f} km/h)"
+            wind_context['interpretation'] = 'Light winds may indicate calm conditions suitable for katabatic development, or insufficient flow for detection'
+        
+        score += wind_points
+        score_breakdown['wind_activity'] = {
+            'points': wind_points,
+            'max': 1,
+            'description': wind_description,
+            'category': 'Wind Activity',
+            'context': wind_context
+        }
         
         # Determine status
         if score >= 7:
@@ -208,7 +406,8 @@ class WeatherAnalysisSummary:
             'status': status,
             'factors': factors,
             'wind_direction': m_data['wind_dir'],
-            'is_katabatic_direction': 225 <= m_data['wind_dir'] <= 315
+            'is_katabatic_direction': 225 <= m_data['wind_dir'] <= 315,
+            'score_breakdown': score_breakdown
         }
     
     def _get_analysis_insights(self, cursor):
@@ -373,7 +572,170 @@ class WeatherAnalysisSummary:
                     'severity': 'info'
                 })
         
+        # Add pattern analysis insights
+        pattern_insights = self._analyze_wind_patterns(cursor)
+        insights.extend(pattern_insights)
+        
         return insights
+    
+    def _analyze_wind_patterns(self, cursor):
+        """Analyze wind patterns to classify synoptic vs katabatic patterns dynamically"""
+        pattern_insights = []
+        
+        try:
+            from database import WindDatabase
+            
+            db = WindDatabase()
+            end_date = datetime.now().strftime('%Y-%m-%d')
+            start_date = (datetime.now() - timedelta(days=7)).strftime('%Y-%m-%d')
+            
+            recent_wind_data = db.get_wind_data(start_date, end_date)
+            
+            if not recent_wind_data.empty and len(recent_wind_data) > 100:  # Need substantial sample
+                # Analyze strong wind events (15+ mph)
+                strong_winds = recent_wind_data[recent_wind_data['wind_speed'] >= 15]
+                
+                if len(strong_winds) > 0:
+                    # Calculate predominant wind directions for strong winds
+                    avg_strong_wind_dir = strong_winds['wind_direction'].mean()
+                    
+                    # Count katabatic vs non-katabatic strong winds
+                    katabatic_strong = strong_winds[
+                        (strong_winds['wind_direction'] >= 225) & 
+                        (strong_winds['wind_direction'] <= 315)
+                    ]
+                    
+                    katabatic_percentage = (len(katabatic_strong) / len(strong_winds)) * 100
+                    
+                    # Determine pattern type based on analysis
+                    if katabatic_percentage > 70:
+                        pattern_insights.append({
+                            'type': 'discovery',
+                            'title': 'Katabatic Wind Pattern Detected',
+                            'message': f'Recent strong winds are predominantly katabatic ({katabatic_percentage:.1f}% westerly, avg direction: {avg_strong_wind_dir:.0f}°). True downslope flow pattern confirmed!',
+                            'severity': 'info'
+                        })
+                    elif katabatic_percentage < 30:
+                        # Analyze the actual direction pattern
+                        if 120 <= avg_strong_wind_dir <= 200:  # Southerly winds
+                            pattern_insights.append({
+                                'type': 'observation',
+                                'title': 'Synoptic Weather Pattern Dominance',
+                                'message': f'Recent strong winds are primarily synoptic patterns ({katabatic_percentage:.1f}% katabatic vs {100-katabatic_percentage:.1f}% regional, avg direction: {avg_strong_wind_dir:.0f}°). These are regional weather systems, not mountain katabatic flows.',
+                                'severity': 'info'
+                            })
+                        elif 30 <= avg_strong_wind_dir <= 90:  # Easterly winds
+                            pattern_insights.append({
+                                'type': 'observation',
+                                'title': 'Upslope Flow Pattern',
+                                'message': f'Recent strong winds show upslope patterns (avg direction: {avg_strong_wind_dir:.0f}°). These are opposite to katabatic downslope flows and indicate daytime heating effects or synoptic systems.',
+                                'severity': 'info'
+                            })
+                        else:
+                            pattern_insights.append({
+                                'type': 'observation',
+                                'title': 'Mixed Wind Pattern',
+                                'message': f'Recent strong winds show varied directions (avg: {avg_strong_wind_dir:.0f}°, {katabatic_percentage:.1f}% katabatic). Pattern analysis suggests complex local effects.',
+                                'severity': 'info'
+                            })
+                    else:
+                        pattern_insights.append({
+                            'type': 'observation',
+                            'title': 'Transitional Wind Patterns',
+                            'message': f'Recent winds show mixed katabatic/synoptic patterns ({katabatic_percentage:.1f}% katabatic). Both mountain drainage and regional systems are active.',
+                            'severity': 'info'
+                        })
+                    
+                    # Add timing analysis for strong winds
+                    if 'datetime_local' in recent_wind_data.columns:
+                        strong_winds = strong_winds.copy()  # Fix pandas warning
+                        strong_winds['hour'] = pd.to_datetime(strong_winds['datetime_local']).dt.hour
+                        night_strong = strong_winds[strong_winds['hour'].between(21, 23) | strong_winds['hour'].between(0, 5)]
+                        morning_strong = strong_winds[strong_winds['hour'].between(6, 8)]
+                        day_strong = strong_winds[strong_winds['hour'].between(9, 17)]
+                        
+                        if len(night_strong) > len(day_strong) * 1.5:  # Significantly more night activity
+                            night_katabatic = night_strong[
+                                (night_strong['wind_direction'] >= 225) & 
+                                (night_strong['wind_direction'] <= 315)
+                            ]
+                            night_katabatic_pct = (len(night_katabatic) / len(night_strong)) * 100 if len(night_strong) > 0 else 0
+                            
+                            if night_katabatic_pct > 50:
+                                pattern_insights.append({
+                                    'type': 'discovery',
+                                    'title': 'Nighttime Katabatic Activity Confirmed',
+                                    'message': f'Strong winds are {len(night_strong)/len(strong_winds)*100:.0f}% nocturnal with {night_katabatic_pct:.0f}% westerly flow. Classic katabatic timing pattern detected!',
+                                    'severity': 'info'
+                                })
+                        elif len(day_strong) > len(night_strong) * 1.5:  # More daytime activity
+                            pattern_insights.append({
+                                'type': 'observation',
+                                'title': 'Daytime Wind Activity Dominance',
+                                'message': f'Strong winds are {len(day_strong)/len(strong_winds)*100:.0f}% daytime. This suggests synoptic weather systems rather than nighttime katabatic patterns.',
+                                'severity': 'info'
+                            })
+                
+                # Historical context - analyze if we have data from significant past periods
+                historical_start = (datetime.now() - timedelta(days=60)).strftime('%Y-%m-%d')
+                historical_data = db.get_wind_data(historical_start, end_date)
+                
+                if len(historical_data) > 1000:  # Substantial historical data
+                    hist_strong = historical_data[historical_data['wind_speed'] >= 15]
+                    if len(hist_strong) > 50:
+                        hist_katabatic = hist_strong[
+                            (hist_strong['wind_direction'] >= 225) & 
+                            (hist_strong['wind_direction'] <= 315)
+                        ]
+                        hist_katabatic_pct = (len(hist_katabatic) / len(hist_strong)) * 100
+                        
+                        # Compare recent vs historical patterns
+                        pattern_change = katabatic_percentage - hist_katabatic_pct
+                        if abs(pattern_change) > 20:
+                            if pattern_change > 0:
+                                pattern_insights.append({
+                                    'type': 'discovery',
+                                    'title': 'Increasing Katabatic Activity',
+                                    'message': f'Recent winds show {pattern_change:+.1f}% more katabatic patterns vs historical average ({hist_katabatic_pct:.1f}%). Seasonal or weather pattern shift detected.',
+                                    'severity': 'info'
+                                })
+                            else:
+                                pattern_insights.append({
+                                    'type': 'observation',
+                                    'title': 'Synoptic Pattern Increase',
+                                    'message': f'Recent winds show {abs(pattern_change):.1f}% fewer katabatic patterns vs historical ({hist_katabatic_pct:.1f}% typical). Regional weather systems more active lately.',
+                                    'severity': 'info'
+                                })
+                        
+        except Exception as e:
+            logger.warning(f"Pattern analysis failed: {e}")
+            # Fallback to simple wind direction analysis from weather data
+            try:
+                cursor.execute("""
+                    SELECT winddir, windspeed_kph 
+                    FROM weather_data 
+                    WHERE datetime >= datetime('now', '-7 days')
+                    AND windspeed_kph >= 24  -- 15 mph threshold
+                """)
+                
+                strong_weather_data = cursor.fetchall()
+                if len(strong_weather_data) > 5:
+                    directions = [row[0] for row in strong_weather_data]
+                    avg_dir = sum(directions) / len(directions)
+                    katabatic_count = sum(1 for d in directions if 225 <= d <= 315)
+                    katabatic_pct = (katabatic_count / len(directions)) * 100
+                    
+                    if katabatic_pct < 30 and 120 <= avg_dir <= 200:
+                        pattern_insights.append({
+                            'type': 'observation',
+                            'title': 'Recent Pattern Analysis',
+                            'message': f'Weather data shows {len(strong_weather_data)} strong wind events, primarily from {avg_dir:.0f}° (southerly). These appear to be synoptic weather patterns rather than katabatic flows.',
+                            'severity': 'info'
+                        })
+            except Exception as e2:
+                logger.warning(f"Fallback pattern analysis also failed: {e2}")
+        
+        return pattern_insights
     
     def _get_recommendations(self, katabatic_score):
         """Get dynamic, actionable recommendations based on current conditions and recent data"""

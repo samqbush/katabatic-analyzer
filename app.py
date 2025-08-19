@@ -1206,23 +1206,98 @@ class WindAnalyzerDashboard:
                     else:
                         st.warning("❌ Not Katabatic Direction")
                 
-                # Show the prediction factors that drive the decision
-                st.markdown("### 📊 Prediction Based On:")
-                factors = prediction.get('factors', [])
-                if factors:
-                    factor_cols = st.columns(2)
-                    for i, factor in enumerate(factors):
-                        with factor_cols[i % 2]:
-                            if "Strong" in factor:
-                                st.success(f"✅ {factor}")
-                            elif "Moderate" in factor or "Mostly" in factor:
-                                st.warning(f"🟡 {factor}")
-                            elif "Weak" in factor:
-                                st.info(f"🔍 {factor}")
-                            else:
-                                st.info(f"📋 {factor}")
-                else:
-                    st.warning("⚠️ No specific factors available")
+                # Score breakdown - show how the score was calculated
+                # Make it expandable for better mobile experience
+                with st.expander("📊 **Score Breakdown** - How was this score calculated?", expanded=True):
+                    # Get score breakdown from katabatic analysis
+                    score_breakdown = katabatic.get('score_breakdown', {})
+                    
+                    if score_breakdown:
+                        st.markdown("**Detailed component analysis:**")
+                        
+                        # Display each component with enhanced visual styling and context
+                        for component_key, component_data in score_breakdown.items():
+                            points = component_data.get('points', 0)
+                            max_points = component_data.get('max', 1)
+                            description = component_data.get('description', '')
+                            category = component_data.get('category', component_key.replace('_', ' ').title())
+                            context = component_data.get('context', {})
+                            
+                            # Calculate progress percentage
+                            progress = points / max_points if max_points > 0 else 0
+                            
+                            # Create enhanced layout with better visual hierarchy
+                            component_container = st.container()
+                            with component_container:
+                                cols = st.columns([3, 1, 2])
+                                
+                                with cols[0]:
+                                    # Component name with emoji indicator
+                                    if points == max_points and points > 0:
+                                        status_emoji = "✅"
+                                        st.markdown(f"**{status_emoji} {category}**")
+                                    elif points > 0:
+                                        status_emoji = "🟡" 
+                                        st.markdown(f"**{status_emoji} {category}**")
+                                    else:
+                                        status_emoji = "❌"
+                                        st.markdown(f"**{status_emoji} {category}**")
+                                    
+                                    # Description with better formatting
+                                    st.caption(f"📝 {description}")
+                                
+                                with cols[1]:
+                                    # Points display with color coding
+                                    if points == max_points and points > 0:
+                                        st.success(f"**{points}/{max_points} pts**")
+                                    elif points > 0:
+                                        st.warning(f"**{points}/{max_points} pts**")
+                                    else:
+                                        st.error(f"**{points}/{max_points} pts**")
+                                
+                                with cols[2]:
+                                    # Enhanced progress bar with percentage
+                                    progress_text = f"{int(progress * 100)}% ({points}/{max_points})"
+                                    st.progress(progress, text=progress_text)
+                                
+                                # NEW: Expandable context section for detailed data information
+                                if context:
+                                    with st.expander(f"📍 **Data Details**: {category}", expanded=False):
+                                        self._render_component_context(context, component_data, component_key)
+                            
+                            # Add subtle separator between components
+                            st.markdown("---")
+                        
+                        # Enhanced total score summary with visual styling
+                        total_earned = sum(comp.get('points', 0) for comp in score_breakdown.values())
+                        total_possible = sum(comp.get('max', 0) for comp in score_breakdown.values())
+                        total_percentage = round((total_earned/total_possible)*100)
+                        
+                        # Color-coded total score
+                        if total_percentage >= 70:
+                            st.success(f"🎯 **Final Score: {total_earned}/{total_possible} = {total_percentage}% - Strong Katabatic Potential**")
+                        elif total_percentage >= 50:
+                            st.warning(f"🟡 **Final Score: {total_earned}/{total_possible} = {total_percentage}% - Moderate Katabatic Potential**") 
+                        elif total_percentage >= 30:
+                            st.info(f"🔍 **Final Score: {total_earned}/{total_possible} = {total_percentage}% - Weak Katabatic Potential**")
+                        else:
+                            st.error(f"❌ **Final Score: {total_earned}/{total_possible} = {total_percentage}% - Poor Katabatic Conditions**")
+                    else:
+                        # Fallback to original factors display if no breakdown available
+                        st.warning("⚠️ Score breakdown not available - showing basic factors:")
+                        factors = prediction.get('factors', [])
+                        if factors:
+                            for factor in factors:
+                                if "Strong" in factor:
+                                    st.success(f"✅ {factor}")
+                                elif "Moderate" in factor or "Mostly" in factor:
+                                    st.warning(f"🟡 {factor}")
+                                elif "Weak" in factor:
+                                    st.info(f"🔍 {factor}")
+                                else:
+                                    st.info(f"📋 {factor}")
+                        else:
+                            st.warning("⚠️ No scoring factors available")
                 
                 # Timing and direction details
                 st.markdown("### ⏰ Predicted Conditions")
@@ -1667,17 +1742,126 @@ class WindAnalyzerDashboard:
                 
                 **Wind Activity (0-1 pt):** Active winds (> 8 km/h)
                 """)
-                
-                st.markdown("### Key Findings")
-                st.markdown("""
-                - **June 29 & July 2**: Your "good wind days" were **synoptic weather patterns** (regional winds), not katabatic flows
-                - **Wind Direction**: Good days had southerly winds (164-174°), katabatic requires westerly (225-315°)
-                - **Pattern Type**: Morrison experiences terrain-enhanced regional winds rather than true mountain katabatic flows
-                """)
         
         except Exception as e:
             st.error(f"Error loading weather analysis: {str(e)}")
             st.markdown("Weather analysis temporarily unavailable. Check system logs for details.")
+    
+    def _render_component_context(self, context, component_data, component_key):
+        """Render detailed data context for a scoring component"""
+        
+        # Measurement details section
+        st.markdown("#### 📊 Measurement Details")
+        
+        detail_cols = st.columns(2)
+        with detail_cols[0]:
+            if 'measurement_time' in context:
+                st.metric("📅 Measurement Time", context['measurement_time'])
+            if 'data_age_minutes' in context:
+                age = context['data_age_minutes']
+                if age < 60:
+                    age_display = f"{age} min ago"
+                    age_color = "normal"
+                elif age < 180:
+                    age_display = f"{age//60}h {age%60}m ago"
+                    age_color = "normal" 
+                else:
+                    age_display = f"{age//60}h {age%60}m ago"
+                    age_color = "inverse"
+                st.metric("⏰ Data Age", age_display, delta="Fresh" if age < 60 else "Stale" if age > 180 else None)
+        
+        with detail_cols[1]:
+            if 'locations' in context:
+                st.metric("📍 Measurement Locations", context['locations'])
+            if 'data_source' in context:
+                st.metric("🔗 Data Source", context['data_source'])
+        
+        # Component-specific context
+        if component_key == 'temperature_inversion':
+            st.markdown("#### 🌡️ Temperature Analysis")
+            temp_cols = st.columns(2)
+            with temp_cols[0]:
+                if 'morrison_temp' in context:
+                    st.metric("Morrison Temperature", context['morrison_temp'])
+                if 'elevation_difference' in context:
+                    st.info(f"**Elevation Context:** {context['elevation_difference']}")
+            with temp_cols[1]:
+                if 'evergreen_temp' in context:
+                    st.metric("Evergreen Temperature", context['evergreen_temp'])
+                if 'actual_vs_expected' in context:
+                    st.info(f"**Expected vs Actual:** {context['actual_vs_expected']}")
+        
+        elif component_key == 'pressure_gradient':
+            st.markdown("#### 🌊 Pressure Analysis")
+            press_cols = st.columns(2)
+            with press_cols[0]:
+                if 'morrison_pressure' in context:
+                    st.metric("Morrison Pressure", context['morrison_pressure'])
+            with press_cols[1]:
+                if 'evergreen_pressure' in context:
+                    st.metric("Evergreen Pressure", context['evergreen_pressure'])
+            if 'elevation_context' in context:
+                st.info(f"**Pressure Context:** {context['elevation_context']}")
+        
+        elif component_key == 'clear_skies':
+            st.markdown("#### ☁️ Cloud Cover Analysis")
+            sky_cols = st.columns(2)
+            with sky_cols[0]:
+                if 'morrison_clouds' in context:
+                    st.metric("Morrison Clouds", context['morrison_clouds'])
+            with sky_cols[1]:
+                if 'evergreen_clouds' in context:
+                    st.metric("Evergreen Clouds", context['evergreen_clouds'])
+            if 'radiative_cooling_requirement' in context:
+                st.info(f"**Physics:** {context['radiative_cooling_requirement']}")
+        
+        elif component_key == 'timing':
+            st.markdown("#### ⏰ Temporal Analysis")
+            if 'current_hour' in context:
+                st.metric("Current Time", context['current_hour'])
+            if 'katabatic_physics' in context:
+                st.info(f"**Katabatic Physics:** {context['katabatic_physics']}")
+            if 'peak_hours' in context:
+                st.info(f"**Peak Hours:** {context['peak_hours']}")
+        
+        elif component_key == 'wind_activity':
+            st.markdown("#### 💨 Wind Analysis")
+            wind_cols = st.columns(2)
+            with wind_cols[0]:
+                if 'current_speed' in context:
+                    st.metric("Current Speed", context['current_speed'])
+                if 'measurement_location' in context:
+                    st.caption(f"📍 {context['measurement_location']}")
+            with wind_cols[1]:
+                if 'current_direction' in context:
+                    st.metric("Current Direction", context['current_direction'])
+                if 'is_katabatic_direction' in context:
+                    if context['is_katabatic_direction']:
+                        st.success("✅ Katabatic Direction!")
+                    else:
+                        st.warning("❌ Non-katabatic Direction")
+            if 'katabatic_direction_range' in context:
+                st.info(f"**Katabatic Range:** {context['katabatic_direction_range']}")
+        
+        # Methodology information
+        if 'measurement_method' in context:
+            st.markdown("#### 🔬 Methodology")
+            st.info(f"**Method:** {context['measurement_method']}")
+        
+        # Interpretation and meaning
+        if 'interpretation' in context:
+            st.markdown("#### 🧠 What This Means")
+            interpretation = context['interpretation']
+            if 'Excellent' in interpretation or 'excellent' in interpretation:
+                st.success(f"💡 {interpretation}")
+            elif 'Good' in interpretation or 'good' in interpretation:
+                st.success(f"💡 {interpretation}")
+            elif 'Poor' in interpretation or 'poor' in interpretation:
+                st.error(f"💡 {interpretation}")
+            elif 'Minimal' in interpretation or 'minimal' in interpretation:
+                st.warning(f"💡 {interpretation}")
+            else:
+                st.info(f"💡 {interpretation}")
     
     def _render_prediction_tracking(self):
         """Render prediction tracking and accuracy analysis section"""
