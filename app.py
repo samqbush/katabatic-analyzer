@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 from datetime import datetime, timedelta
 import logging
 import os
+import sqlite3
 
 # Import our modules
 from config import validate_config, DISPLAY_CONFIG, ANALYSIS_CONFIG
@@ -1299,13 +1300,26 @@ class WindAnalyzerDashboard:
                         else:
                             st.warning("⚠️ No scoring factors available")
                 
-                # Timing and direction details
-                st.markdown("### ⏰ Predicted Conditions")
+                # Timing and direction details with overnight evolution
+                st.markdown("### ⏰ Predicted Conditions & Overnight Evolution")
                 timing_col1, timing_col2, timing_col3 = st.columns(3)
                 
                 with timing_col1:
                     peak_timing = prediction.get('peak_timing', 'Unknown')
-                    st.markdown(f"**Peak Timing:**  \n⏰ {peak_timing}")
+                    predicted_peak_time = prediction.get('predicted_peak_time')
+                    overnight_confidence = prediction.get('overnight_confidence', 0)
+                    
+                    if predicted_peak_time:
+                        st.markdown(f"**Peak Timing (Enhanced):**  \n⏰ {predicted_peak_time} ({overnight_confidence:.0%} confidence)")
+                    else:
+                        st.markdown(f"**Peak Timing:**  \n⏰ {peak_timing}")
+                    
+                    # Show overnight analysis status
+                    forecast_available = prediction.get('forecast_available', False)
+                    if forecast_available:
+                        st.success("🌡️ Overnight evolution forecast available")
+                    else:
+                        st.info("📊 Using climatological patterns")
                     
                     # Add morning wind potential
                     if score >= 5:
@@ -1324,6 +1338,32 @@ class WindAnalyzerDashboard:
                     prediction_date = prediction.get('date_predicted_for', 'Unknown')
                     st.markdown(f"**Target Date:**  \n📅 {prediction_date}")
                     st.markdown(f"**Verification:**  \n📝 {verification_note}")
+                
+                # Overnight Evolution Analysis Display
+                predicted_max_diff = prediction.get('predicted_max_differential')
+                if predicted_max_diff is not None:
+                    st.markdown("### 🌡️ Overnight Temperature Evolution")
+                    
+                    evo_col1, evo_col2 = st.columns(2)
+                    
+                    with evo_col1:
+                        st.metric(
+                            "Predicted Peak Inversion", 
+                            f"{abs(predicted_max_diff):.1f}°C",
+                            help="Maximum temperature difference expected between Morrison and Evergreen"
+                        )
+                    
+                    with evo_col2:
+                        forecast_reasoning = prediction.get('forecast_reasoning', 'Analysis based on current conditions')
+                        st.info(f"📈 {forecast_reasoning}")
+                    
+                    # Show overnight monitoring guidance
+                    if overnight_confidence >= 0.7:
+                        st.success(f"🎯 High confidence overnight analysis - monitor closely at predicted peak time")
+                    elif overnight_confidence >= 0.5:
+                        st.warning(f"🔍 Moderate confidence - monitor full overnight period for developments")
+                    else:
+                        st.info(f"💭 Low confidence - conditions may vary from prediction")
                 
                 # Prediction confidence breakdown with update controls
                 prediction_time = prediction.get('prediction_time', 'Unknown')
@@ -1700,13 +1740,26 @@ class WindAnalyzerDashboard:
                     df_comparison = pd.DataFrame(comparison_data)
                     st.dataframe(df_comparison, use_container_width=True)
                     
-                    # Morning wind prediction
+                    # Morning wind prediction with overnight context
                     st.markdown("### 🌅 Morning Wind Forecast (6-8 AM)")
                     if prediction and prediction.get('katabatic_score', 0) >= 5:
-                        st.success("""
-                        **🌪️ Morning Katabatic Potential: MODERATE TO HIGH**
+                        predicted_peak_time = prediction.get('predicted_peak_time')
+                        if predicted_peak_time and 'AM' in predicted_peak_time:
+                            peak_hour = int(predicted_peak_time.split(':')[0])
+                            if peak_hour >= 6:
+                                morning_potential = "VERY HIGH"
+                                morning_icon = "🌪️"
+                            else:
+                                morning_potential = "HIGH"  
+                                morning_icon = "🌀"
+                        else:
+                            morning_potential = "MODERATE TO HIGH"
+                            morning_icon = "🌪️"
+                        
+                        st.success(f"""
+                        **{morning_icon} Morning Katabatic Potential: {morning_potential}**
+                        - Peak predicted at {predicted_peak_time or 'overnight hours'}
                         - Katabatic flows often persist into early morning hours
-                        - Peak typically occurs at night but effects can continue until 6-8 AM
                         - Look for westerly winds (225-315°) during morning hours
                         - Wind speeds may be 20-30% lower than nighttime peak
                         """)
@@ -1717,6 +1770,15 @@ class WindAnalyzerDashboard:
                         - Morning winds likely to be synoptic (regional weather patterns)
                         - Check wind direction - katabatic requires westerly flow (225-315°)
                         """)
+                    
+                    # Overnight Evolution Chart (if data available)
+                    try:
+                        overnight_data = self._get_overnight_evolution_data(prediction_date)
+                        if overnight_data and len(overnight_data) > 0:
+                            st.markdown("### 📊 Overnight Temperature Evolution Chart")
+                            self._render_overnight_evolution_chart(overnight_data)
+                    except Exception as e:
+                        logger.debug(f"Could not load overnight evolution chart: {e}")
                 
                 else:
                     st.warning("⚠️ Weather data not available for detailed analysis")
@@ -1750,13 +1812,15 @@ class WindAnalyzerDashboard:
     def _render_component_context(self, context, component_data, component_key):
         """Render detailed data context for a scoring component"""
         
-        # Measurement details section
-        st.markdown("#### 📊 Measurement Details")
+        # Measurement details section  
+        st.markdown("#### 📊 Overnight Evolution Analysis Details")
         
         detail_cols = st.columns(2)
         with detail_cols[0]:
             if 'measurement_time' in context:
-                st.metric("📅 Measurement Time", context['measurement_time'])
+                st.metric("📅 Current Conditions", context['measurement_time'])
+            if 'overnight_evolution' in context:
+                st.info(f"🌙 **Overnight Analysis:** {context['overnight_evolution']}")
             if 'data_age_minutes' in context:
                 age = context['data_age_minutes']
                 if age < 60:
@@ -1772,9 +1836,11 @@ class WindAnalyzerDashboard:
         
         with detail_cols[1]:
             if 'locations' in context:
-                st.metric("📍 Measurement Locations", context['locations'])
+                st.metric("📍 Analysis Locations", context['locations'])
             if 'data_source' in context:
-                st.metric("🔗 Data Source", context['data_source'])
+                st.metric("🔗 Analysis Method", context['data_source'])
+            if 'measurement_method' in context:
+                st.info(f"📈 **Method:** {context['measurement_method']}")
         
         # Component-specific context
         if component_key == 'temperature_inversion':
@@ -1862,6 +1928,179 @@ class WindAnalyzerDashboard:
                 st.warning(f"💡 {interpretation}")
             else:
                 st.info(f"💡 {interpretation}")
+    
+    def _get_overnight_evolution_data(self, date: str) -> pd.DataFrame:
+        """Get overnight temperature evolution data for a specific date"""
+        try:
+            conn = sqlite3.connect(self.db.db_path)
+            
+            query = '''
+                SELECT 
+                    hour,
+                    morrison_temp,
+                    evergreen_temp,
+                    temp_differential,
+                    cooling_rate_per_hour,
+                    cumulative_cooling,
+                    is_peak_differential
+                FROM overnight_temperature_evolution 
+                WHERE date = ? 
+                ORDER BY CASE 
+                    WHEN hour = 23 THEN 0
+                    ELSE hour + 1
+                END
+            '''
+            
+            df = pd.read_sql_query(query, conn, params=(date,))
+            conn.close()
+            
+            return df if not df.empty else None
+            
+        except Exception as e:
+            logger.error(f"Error getting overnight evolution data: {e}")
+            return None
+    
+    def _render_overnight_evolution_chart(self, overnight_data: pd.DataFrame):
+        """Render overnight temperature evolution chart"""
+        try:
+            import plotly.graph_objects as go
+            from plotly.subplots import make_subplots
+            
+            # Create subplots for temperature and differential
+            fig = make_subplots(
+                rows=2, cols=1,
+                subplot_titles=('Overnight Temperature Evolution', 'Temperature Differential & Cooling Rate'),
+                vertical_spacing=0.1,
+                shared_xaxis=True
+            )
+            
+            # Format hour labels
+            hour_labels = []
+            for hour in overnight_data['hour']:
+                if hour == 23:
+                    hour_labels.append('11 PM')
+                elif hour == 0:
+                    hour_labels.append('12 AM')
+                elif hour < 12:
+                    hour_labels.append(f'{hour} AM')
+                else:
+                    hour_labels.append(f'{hour-12} PM')
+            
+            # Temperature traces
+            fig.add_trace(
+                go.Scatter(
+                    x=hour_labels,
+                    y=overnight_data['morrison_temp'],
+                    mode='lines+markers',
+                    name='Morrison (Valley)',
+                    line=dict(color='red', width=2),
+                    marker=dict(size=6)
+                ),
+                row=1, col=1
+            )
+            
+            fig.add_trace(
+                go.Scatter(
+                    x=hour_labels,
+                    y=overnight_data['evergreen_temp'],
+                    mode='lines+markers',
+                    name='Evergreen (Mountain)',
+                    line=dict(color='blue', width=2),
+                    marker=dict(size=6)
+                ),
+                row=1, col=1
+            )
+            
+            # Temperature differential trace
+            fig.add_trace(
+                go.Scatter(
+                    x=hour_labels,
+                    y=overnight_data['temp_differential'],
+                    mode='lines+markers',
+                    name='Temperature Differential',
+                    line=dict(color='purple', width=3),
+                    marker=dict(size=8),
+                    fill='tozeroy',
+                    fillcolor='rgba(128, 0, 128, 0.2)'
+                ),
+                row=2, col=1
+            )
+            
+            # Mark peak differential
+            if 'is_peak_differential' in overnight_data.columns:
+                peak_data = overnight_data[overnight_data['is_peak_differential'] == True]
+                if not peak_data.empty:
+                    peak_hour = peak_data.iloc[0]['hour']
+                    peak_diff = peak_data.iloc[0]['temp_differential']
+                    peak_label = hour_labels[overnight_data['hour'].tolist().index(peak_hour)]
+                    
+                    fig.add_annotation(
+                        x=peak_label,
+                        y=peak_diff,
+                        text=f"Peak<br>{abs(peak_diff):.1f}°C",
+                        showarrow=True,
+                        arrowhead=2,
+                        arrowcolor="red",
+                        bgcolor="yellow",
+                        bordercolor="red",
+                        row=2, col=1
+                    )
+            
+            # Add reference line at 0°C differential
+            fig.add_hline(y=0, line_dash="dash", line_color="gray", row=2, col=1)
+            
+            # Update layout
+            fig.update_layout(
+                height=600,
+                title_text="Overnight Temperature Evolution Analysis",
+                showlegend=True,
+                hovermode='x unified'
+            )
+            
+            fig.update_xaxes(title_text="Time", row=2, col=1)
+            fig.update_yaxes(title_text="Temperature (°C)", row=1, col=1)
+            fig.update_yaxes(title_text="Differential (°C)", row=2, col=1)
+            
+            # Add helpful annotations
+            fig.add_annotation(
+                xref="paper", yref="paper",
+                x=0.02, y=0.98,
+                text="Negative differential = temperature inversion (good for katabatic)",
+                showarrow=False,
+                font=dict(size=10, color="gray"),
+                bgcolor="white",
+                bordercolor="gray"
+            )
+            
+            st.plotly_chart(fig, use_container_width=True)
+            
+            # Show summary stats
+            col1, col2, col3 = st.columns(3)
+            
+            with col1:
+                max_inversion = abs(overnight_data['temp_differential'].min())
+                st.metric("Max Inversion", f"{max_inversion:.1f}°C")
+            
+            with col2:
+                total_cooling = overnight_data['cumulative_cooling'].iloc[-1] if 'cumulative_cooling' in overnight_data.columns else 0
+                st.metric("Total Overnight Cooling", f"{abs(total_cooling):.1f}°C")
+            
+            with col3:
+                peak_hour = overnight_data[overnight_data['is_peak_differential'] == True]['hour'].iloc[0] if any(overnight_data['is_peak_differential']) else None
+                if peak_hour is not None:
+                    if peak_hour == 0:
+                        peak_time_str = "12:00 AM"
+                    elif peak_hour < 12:
+                        peak_time_str = f"{peak_hour}:00 AM"
+                    else:
+                        peak_time_str = f"{peak_hour-12 if peak_hour > 12 else 12}:00 PM"
+                    st.metric("Peak Time", peak_time_str)
+                else:
+                    st.metric("Peak Time", "Unknown")
+            
+        except Exception as e:
+            st.error(f"Error rendering overnight evolution chart: {e}")
+            logger.error(f"Chart rendering error: {e}")
     
     def _render_prediction_tracking(self):
         """Render prediction tracking and accuracy analysis section"""

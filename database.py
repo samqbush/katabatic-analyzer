@@ -200,6 +200,41 @@ class WindDatabase:
             conn.execute('CREATE INDEX IF NOT EXISTS idx_sessions_duration ON wind_sessions(duration_minutes)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_sessions_speed ON wind_sessions(avg_speed)')
             
+            # Create overnight temperature evolution table for tracking hourly changes from 11pm to 6am
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS overnight_temperature_evolution (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    date TEXT NOT NULL,
+                    hour INTEGER NOT NULL,
+                    morrison_temp REAL NOT NULL,
+                    evergreen_temp REAL NOT NULL,
+                    temp_differential REAL NOT NULL,
+                    cooling_rate_per_hour REAL,
+                    cumulative_cooling REAL,
+                    is_peak_differential BOOLEAN DEFAULT FALSE,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+            
+            # Check for overnight evolution columns in predictions and add them if missing
+            cursor.execute("PRAGMA table_info(katabatic_predictions)")
+            prediction_columns = [row[1] for row in cursor.fetchall()]
+            
+            overnight_missing = []
+            expected_overnight_columns = [
+                ('predicted_peak_time', 'TEXT'),
+                ('predicted_max_differential', 'REAL'),
+                ('overnight_confidence', 'REAL')
+            ]
+            
+            for col_name, col_def in expected_overnight_columns:
+                if col_name not in prediction_columns:
+                    overnight_missing.append((col_name, col_def))
+            
+            for col_name, col_def in overnight_missing:
+                logger.info(f"Migrating database: adding {col_name} column to katabatic_predictions for overnight tracking")
+                cursor.execute(f'ALTER TABLE katabatic_predictions ADD COLUMN {col_name} {col_def}')
+            
             # Create indexes for prediction tables
             conn.execute('CREATE INDEX IF NOT EXISTS idx_predictions_target_date ON katabatic_predictions(target_date)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_predictions_confidence ON katabatic_predictions(confidence_level)')
@@ -209,6 +244,12 @@ class WindDatabase:
             conn.execute('CREATE INDEX IF NOT EXISTS idx_predictions_target_latest ON katabatic_predictions(target_date, is_latest_version)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_verifications_prediction_id ON prediction_verifications(prediction_id)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_verifications_timestamp ON prediction_verifications(verification_timestamp)')
+            
+            # Create indexes for overnight temperature evolution table
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_overnight_date ON overnight_temperature_evolution(date)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_overnight_hour ON overnight_temperature_evolution(hour)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_overnight_peak ON overnight_temperature_evolution(is_peak_differential)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_overnight_date_hour ON overnight_temperature_evolution(date, hour)')
             
             conn.commit()
             logger.info(f"Database initialized at {self.db_path}")
@@ -703,6 +744,72 @@ class WindDatabase:
             
         logger.info(f"Inserted katabatic prediction with ID {prediction_id}")
         return prediction_id
+    
+    def insert_overnight_temperature_evolution(self, evolution_data: List[Dict]) -> int:
+        """
+        Insert overnight temperature evolution records into database
+        
+        Args:
+            evolution_data (List[Dict]): List of hourly temperature evolution records
+            
+        Returns:
+            int: Number of records inserted
+        """
+        if not evolution_data:
+            return 0
+            
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            inserted_count = 0
+            
+            for record in evolution_data:
+                # Check if record already exists
+                cursor.execute('''
+                    SELECT COUNT(*) FROM overnight_temperature_evolution 
+                    WHERE date = ? AND hour = ?
+                ''', (record['date'], record['hour']))
+                exists = cursor.fetchone()[0] > 0
+                
+                if not exists:
+                    cursor.execute('''
+                        INSERT INTO overnight_temperature_evolution 
+                        (date, hour, morrison_temp, evergreen_temp, temp_differential, 
+                         cooling_rate_per_hour, cumulative_cooling, is_peak_differential, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ''', (
+                        record['date'],
+                        record['hour'],
+                        record['morrison_temp'],
+                        record['evergreen_temp'],
+                        record['temp_differential'],
+                        record.get('cooling_rate_per_hour'),
+                        record.get('cumulative_cooling'),
+                        record.get('is_peak_differential', False),
+                        datetime.now().isoformat()
+                    ))
+                    inserted_count += 1
+            
+            conn.commit()
+            logger.info(f"Inserted {inserted_count} overnight temperature evolution records")
+            return inserted_count
+    
+    def get_overnight_temperature_evolution(self, date: str) -> pd.DataFrame:
+        """
+        Get overnight temperature evolution for a specific date
+        
+        Args:
+            date (str): Date in YYYY-MM-DD format
+            
+        Returns:
+            pd.DataFrame: Overnight temperature evolution data
+        """
+        with self._get_connection() as conn:
+            query = '''
+                SELECT * FROM overnight_temperature_evolution 
+                WHERE date = ? 
+                ORDER BY hour
+            '''
+            return pd.read_sql_query(query, conn, params=(date,))
     
     def get_predictions_needing_verification(self, days_old: int = 1) -> pd.DataFrame:
         """

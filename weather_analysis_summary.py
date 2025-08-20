@@ -181,7 +181,7 @@ class WeatherAnalysisSummary:
         except:
             data_age_minutes = 0
         
-        # Enhanced temperature context
+        # Enhanced temperature context with overnight evolution awareness
         elevation_diff = e_data['metadata'].get('elevation_ft', 0) - m_data['metadata'].get('elevation_ft', 0)
         temp_context = {
             'morrison_temp': f"{m_data['temp']:.1f}°C",
@@ -190,10 +190,11 @@ class WeatherAnalysisSummary:
             'data_age_minutes': data_age_minutes,
             'elevation_difference': f"{elevation_diff:,} ft ({e_data['metadata'].get('name', 'Mountain')} higher)",
             'locations': f"{m_data['metadata'].get('name', 'Morrison')} ({m_data['metadata'].get('elevation_ft', 0):,} ft) vs {e_data['metadata'].get('name', 'Evergreen')} ({e_data['metadata'].get('elevation_ft', 0):,} ft)",
-            'data_source': 'Visual Crossing Weather API',
-            'measurement_method': 'Hourly temperature difference between stations',
-            'expected_inversion': 'Normal cooling rate: ~2°C per 1000ft elevation',
-            'actual_vs_expected': f"Expected: ~{elevation_diff * 2 / 1000:.1f}°C, Actual: {abs(temp_diff):.1f}°C"
+            'data_source': 'Visual Crossing Weather API - Overnight Evolution Analysis',
+            'measurement_method': 'Current conditions for overnight cooling evolution prediction (11pm-6am)',
+            'expected_inversion': 'Cooling strengthens throughout night - peak typically 2-6am',
+            'actual_vs_expected': f"Current: {abs(temp_diff):.1f}°C differential (will evolve overnight)",
+            'overnight_evolution': 'Katabatic strength increases as radiative cooling accumulates through the night'
         }
         
         if temp_diff < -2.0:
@@ -229,17 +230,18 @@ class WeatherAnalysisSummary:
         pressure_points = 0
         pressure_description = f"Pressure difference: {press_diff:.1f} mb"
         
-        # Enhanced pressure context
+        # Enhanced pressure context with overnight evolution awareness
         pressure_context = {
             'morrison_pressure': f"{m_data['pressure']:.1f} mb",
             'evergreen_pressure': f"{e_data['pressure']:.1f} mb",
             'measurement_time': m_data['datetime'],
             'data_age_minutes': data_age_minutes,
             'locations': f"{m_data['metadata'].get('name', 'Morrison')} vs {e_data['metadata'].get('name', 'Evergreen')}",
-            'data_source': 'Visual Crossing Weather API',
-            'measurement_method': 'Station pressure difference (not sea-level adjusted)',
-            'elevation_context': f"Higher pressure expected at lower elevation ({m_data['metadata'].get('name', 'Morrison')})",
-            'ideal_gradient': 'Need Morrison higher pressure for downslope flow'
+            'data_source': 'Visual Crossing Weather API - Overnight Evolution Analysis',
+            'measurement_method': 'Current pressure gradient for overnight flow prediction',
+            'elevation_context': f"Current gradient - overnight cooling will modify density-driven flow",
+            'ideal_gradient': 'Morrison higher pressure supports downslope katabatic flow overnight',
+            'overnight_evolution': 'Pressure gradient combines with thermal gradient to drive overnight flow'
         }
         
         if press_diff > 1.0:
@@ -273,7 +275,7 @@ class WeatherAnalysisSummary:
         sky_points = 0
         sky_description = f"Cloud cover: {avg_cloud:.0f}%"
         
-        # Enhanced sky context
+        # Enhanced sky context with overnight evolution awareness
         sky_context = {
             'morrison_clouds': f"{m_data['cloud']:.0f}%",
             'evergreen_clouds': f"{e_data['cloud']:.0f}%",
@@ -281,9 +283,10 @@ class WeatherAnalysisSummary:
             'measurement_time': m_data['datetime'],
             'data_age_minutes': data_age_minutes,
             'locations': f"Averaged between {m_data['metadata'].get('name', 'Morrison')} and {e_data['metadata'].get('name', 'Evergreen')}",
-            'data_source': 'Visual Crossing Weather API',
-            'measurement_method': 'Cloud cover percentage observation',
-            'radiative_cooling_requirement': 'Clear skies needed for effective nighttime cooling'
+            'data_source': 'Visual Crossing Weather API - Overnight Evolution Analysis',
+            'measurement_method': 'Current sky conditions for overnight radiative cooling prediction',
+            'radiative_cooling_requirement': 'Clear skies enable rapid overnight cooling that drives katabatic flow',
+            'overnight_evolution': 'Sky conditions determine cooling rate from 11pm through peak (typically 2-6am)'
         }
         
         if avg_cloud < 15:
@@ -355,17 +358,18 @@ class WeatherAnalysisSummary:
         wind_points = 0
         wind_description = f"Wind speed: {m_data['wind_speed']:.1f} km/h"
         
-        # Enhanced wind context
+        # Enhanced wind context with overnight evolution awareness
         wind_context = {
             'current_speed': f"{m_data['wind_speed']:.1f} km/h ({m_data['wind_speed'] * 0.621371:.1f} mph)",
             'current_direction': f"{m_data['wind_dir']:.0f}° ({'N' if 337.5 <= m_data['wind_dir'] or m_data['wind_dir'] < 22.5 else 'NE' if m_data['wind_dir'] < 67.5 else 'E' if m_data['wind_dir'] < 112.5 else 'SE' if m_data['wind_dir'] < 157.5 else 'S' if m_data['wind_dir'] < 202.5 else 'SW' if m_data['wind_dir'] < 247.5 else 'W' if m_data['wind_dir'] < 292.5 else 'NW'})",
             'measurement_location': f"{m_data['metadata'].get('name', 'Morrison')} ({m_data['metadata'].get('elevation_ft', 0):,} ft)",
             'measurement_time': m_data['datetime'],
             'data_age_minutes': data_age_minutes,
-            'data_source': 'Visual Crossing Weather API',
+            'data_source': 'Visual Crossing Weather API - Overnight Evolution Analysis',
             'katabatic_direction_range': '225-315° (SW to NW - downslope from mountains)',
             'is_katabatic_direction': 225 <= m_data['wind_dir'] <= 315,
-            'minimum_threshold': '8 km/h (5 mph) for meaningful wind activity'
+            'minimum_threshold': '8 km/h (5 mph) for meaningful wind activity',
+            'overnight_evolution': 'Katabatic winds typically strengthen from 11pm, peak 2-6am, then weaken by morning'
         }
         
         if m_data['wind_speed'] > 8:
@@ -879,33 +883,45 @@ class WeatherAnalysisSummary:
             'factors': current_score.get('factors', [])
         }
         
+        # Enhanced prediction with overnight evolution analysis
+        overnight_prediction = self._analyze_overnight_evolution(score, current_hour)
+        
         # Prediction confidence and timing
         if score >= 7:
             prediction.update({
                 'confidence': 'HIGH',
                 'prediction': 'Strong katabatic winds expected',
-                'peak_timing': '11 PM - 3 AM',
+                'peak_timing': overnight_prediction.get('predicted_peak_time', '2 AM - 4 AM'),
                 'expected_direction': '225-315° (Westerly downslope)',
                 'expected_strength': 'Strong sustained winds',
-                'verification_note': 'Monitor for westerly winds tonight 11PM-3AM'
+                'verification_note': f"Monitor for westerly winds {overnight_prediction.get('monitoring_hours', 'tonight 11PM-6AM')}",
+                'predicted_peak_time': overnight_prediction.get('predicted_peak_hour'),
+                'predicted_max_differential': overnight_prediction.get('predicted_max_differential'),
+                'overnight_confidence': overnight_prediction.get('confidence_score', 0.7)
             })
         elif score >= 5:
             prediction.update({
                 'confidence': 'MODERATE', 
                 'prediction': 'Moderate katabatic potential',
-                'peak_timing': '12 AM - 4 AM',
+                'peak_timing': overnight_prediction.get('predicted_peak_time', '12 AM - 4 AM'),
                 'expected_direction': '200-330° (SW to NW)',
                 'expected_strength': 'Moderate downslope flow',
-                'verification_note': 'Check for some westerly component tonight'
+                'verification_note': f"Check for westerly flow {overnight_prediction.get('monitoring_hours', 'overnight')}",
+                'predicted_peak_time': overnight_prediction.get('predicted_peak_hour'),
+                'predicted_max_differential': overnight_prediction.get('predicted_max_differential'),
+                'overnight_confidence': overnight_prediction.get('confidence_score', 0.5)
             })
         elif score >= 3:
             prediction.update({
                 'confidence': 'LOW',
                 'prediction': 'Weak katabatic potential',
-                'peak_timing': 'Variable',
+                'peak_timing': overnight_prediction.get('predicted_peak_time', 'Variable'),
                 'expected_direction': 'Variable',
                 'expected_strength': 'Minimal downslope effects',
-                'verification_note': 'Synoptic patterns likely dominant'
+                'verification_note': f"Monitor {overnight_prediction.get('monitoring_hours', 'overnight')} - synoptic patterns likely dominant",
+                'predicted_peak_time': overnight_prediction.get('predicted_peak_hour'),
+                'predicted_max_differential': overnight_prediction.get('predicted_max_differential'),
+                'overnight_confidence': overnight_prediction.get('confidence_score', 0.3)
             })
         else:
             prediction.update({
@@ -914,11 +930,89 @@ class WeatherAnalysisSummary:
                 'peak_timing': 'None expected',
                 'expected_direction': 'Non-katabatic patterns',
                 'expected_strength': 'Regional weather patterns only',
-                'verification_note': 'No katabatic flow expected'
+                'verification_note': 'No katabatic flow expected - regional patterns will dominate',
+                'predicted_peak_time': None,
+                'predicted_max_differential': None,
+                'overnight_confidence': 0.1
             })
         
         conn.close()
         return prediction
+    
+    def _analyze_overnight_evolution(self, base_score: int, current_hour: int) -> Dict:
+        """
+        Analyze overnight temperature evolution to predict peak katabatic timing
+        
+        Args:
+            base_score (int): Current katabatic score
+            current_hour (int): Current hour of day
+            
+        Returns:
+            Dict: Overnight evolution analysis
+        """
+        try:
+            from overnight_cooling_analyzer import OvernightCoolingAnalyzer
+            
+            # Get tomorrow's date for prediction
+            from datetime import datetime, timedelta
+            tomorrow = (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d')
+            
+            analyzer = OvernightCoolingAnalyzer()
+            
+            # Try to get forecast-based analysis
+            peak_info = analyzer.get_peak_timing_prediction(tomorrow)
+            
+            if peak_info.get('predicted_peak_hour') is not None:
+                # Use forecast data
+                predicted_hour = peak_info['predicted_peak_hour']
+                confidence_score = 0.8 if peak_info.get('confidence') == 'high' else 0.6
+                
+                # Format monitoring hours
+                if predicted_hour in [2, 3, 4]:
+                    monitoring_hours = f"{predicted_hour-1}AM-{predicted_hour+1}AM peak window"
+                else:
+                    monitoring_hours = "11PM-6AM (full overnight period)"
+                
+                return {
+                    'predicted_peak_hour': predicted_hour,
+                    'predicted_peak_time': peak_info.get('predicted_peak_time', f"{predicted_hour}:00 AM"),
+                    'predicted_max_differential': peak_info.get('predicted_max_differential'),
+                    'confidence_score': confidence_score,
+                    'monitoring_hours': monitoring_hours,
+                    'analysis_source': 'forecast_data'
+                }
+            
+        except Exception as e:
+            logger.warning(f"Overnight evolution analysis failed: {e}")
+        
+        # Fallback to climatological predictions based on base score and time
+        if base_score >= 7:
+            # Strong conditions - peak likely 2-4 AM
+            predicted_hour = 3
+            predicted_time = "3:00 AM"
+            confidence_score = 0.7
+            monitoring_hours = "2AM-4AM peak window"
+        elif base_score >= 5:
+            # Moderate conditions - peak likely 1-5 AM  
+            predicted_hour = 2
+            predicted_time = "2:00 AM"
+            confidence_score = 0.5
+            monitoring_hours = "11PM-5AM monitoring period"
+        else:
+            # Low conditions - variable timing
+            predicted_hour = None
+            predicted_time = "Variable"
+            confidence_score = 0.3
+            monitoring_hours = "11PM-6AM (if any flow develops)"
+        
+        return {
+            'predicted_peak_hour': predicted_hour,
+            'predicted_peak_time': predicted_time,
+            'predicted_max_differential': None,
+            'confidence_score': confidence_score,
+            'monitoring_hours': monitoring_hours,
+            'analysis_source': 'climatological'
+        }
     
     def get_weather_data_age(self) -> Dict:
         """
