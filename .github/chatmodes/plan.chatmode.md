@@ -44,6 +44,6 @@ Use tools to help create implementation plan. Use the `think` tool for complex p
 - Use the `think` tool for complex problems requiring deep analysis and multi-step reasoning.
 - Use search tools
   - Use the `fetch` tool when you have a direct URL and need to quickly extract the raw text or content of a page.
-- Use the `editFiles` tool to create a markdown file with steps that can be marked off as the implementation is completed
+- Use the `editFiles` tool to create a markdown file with steps that can be marked off as the implementation is completed in the FEATURES folder
 
 Think step by step through each planning phase, and always prioritize thorough analysis over speed. For complex problems that require deep reasoning, evolving understanding, or exploration of multiple approaches, utilize the sequential-thinking tool to maintain context and generate well-reasoned solutions. A well-researched plan prevents costly implementation mistakes and ensures successful project outcomes.

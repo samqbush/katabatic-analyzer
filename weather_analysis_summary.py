@@ -939,6 +939,243 @@ class WeatherAnalysisSummary:
         conn.close()
         return prediction
     
+    def get_enhanced_katabatic_analysis(self) -> Dict:
+        """Enhanced katabatic analysis with synoptic interference detection"""
+        
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        try:
+            # Get base katabatic score
+            base_analysis = self._calculate_current_katabatic_score(cursor)
+            
+            # Add synoptic interference assessment
+            synoptic_analysis = self._assess_synoptic_interference(cursor)
+            
+            # Add morning sustainability prediction
+            sustainability_analysis = self._predict_morning_sustainability(cursor)
+            
+            # Combine analyses
+            enhanced_analysis = {
+                'base_katabatic_score': base_analysis,
+                'synoptic_interference': synoptic_analysis,
+                'morning_sustainability': sustainability_analysis,
+                'overall_assessment': self._generate_overall_assessment(
+                    base_analysis, synoptic_analysis, sustainability_analysis
+                ),
+                'timestamp': datetime.now().isoformat()
+            }
+            
+            conn.close()
+            return enhanced_analysis
+            
+        except Exception as e:
+            logger.error(f"Enhanced analysis failed: {e}")
+            conn.close()
+            return {'error': str(e)}
+    
+    def _assess_synoptic_interference(self, cursor) -> Dict:
+        """Assess synoptic interference with katabatic patterns"""
+        
+        interference_analysis = {
+            'risk_level': 'unknown',
+            'risk_score': 0,
+            'interference_indicators': [],
+            'pattern_stability': 0,
+            'disruption_timing': None
+        }
+        
+        try:
+            # Import here to avoid circular imports
+            from synoptic_detector import SynopticPatternDetector
+            
+            detector = SynopticPatternDetector()
+            today = datetime.now().strftime('%Y-%m-%d')
+            
+            # Get synoptic analysis
+            synoptic_result = detector.analyze_synoptic_interference(today)
+            
+            interference_analysis.update({
+                'risk_level': 'high' if synoptic_result['katabatic_disruption_risk'] >= 60 else 
+                             'moderate' if synoptic_result['katabatic_disruption_risk'] >= 30 else 'low',
+                'risk_score': synoptic_result['katabatic_disruption_risk'],
+                'pattern_classification': synoptic_result['pattern_classification'],
+                'early_warning_signals': synoptic_result['early_warning_signals'],
+                'stability_assessment': synoptic_result['stability_assessment']
+            })
+            
+        except Exception as e:
+            logger.warning(f"Synoptic interference assessment failed: {e}")
+            interference_analysis['error'] = str(e)
+        
+        return interference_analysis
+    
+    def _predict_morning_sustainability(self, cursor) -> Dict:
+        """Predict sustainability of morning katabatic patterns"""
+        
+        sustainability = {
+            'sustainability_score': 0,
+            'expected_duration': 'unknown',
+            'failure_risk': 'unknown',
+            'critical_hours': [],
+            'sustainability_factors': []
+        }
+        
+        try:
+            # Get recent wind patterns to assess sustainability
+            from database import WindDatabase
+            
+            db = WindDatabase()
+            
+            # Analyze recent 3-day pattern for sustainability indicators
+            end_date = datetime.now().strftime('%Y-%m-%d')
+            start_date = (datetime.now() - timedelta(days=3)).strftime('%Y-%m-%d')
+            
+            recent_data = db.get_wind_data(start_date, end_date)
+            
+            if not recent_data.empty:
+                # Analyze morning sustainability patterns
+                recent_data['datetime_obj'] = pd.to_datetime(recent_data['datetime_local'])
+                recent_data['hour'] = recent_data['datetime_obj'].dt.hour
+                recent_data['date'] = recent_data['datetime_obj'].dt.date
+                
+                # Look at morning evolution patterns by day
+                morning_sustainability_scores = []
+                
+                for date in recent_data['date'].unique():
+                    day_data = recent_data[recent_data['date'] == date]
+                    morning_data = day_data[day_data['hour'].between(4, 8)]
+                    
+                    if not morning_data.empty and len(morning_data) >= 12:  # At least 1 hour
+                        # Calculate sustainability score for this day
+                        scores = []
+                        for hour in range(4, 8):
+                            hour_data = morning_data[morning_data['hour'] == hour]
+                            if not hour_data.empty:
+                                avg_speed = hour_data['wind_speed'].mean()
+                                scores.append(avg_speed)
+                        
+                        if len(scores) >= 3:
+                            # Check for sustainability (not rapid decline)
+                            import numpy as np
+                            trend = np.polyfit(range(len(scores)), scores, 1)[0]
+                            
+                            if trend > -0.5:  # Stable or strengthening
+                                morning_sustainability_scores.append(80)
+                            elif trend > -1.5:  # Moderate decline
+                                morning_sustainability_scores.append(60)
+                            elif trend > -3.0:  # Rapid decline
+                                morning_sustainability_scores.append(30)
+                            else:  # Very rapid decline
+                                morning_sustainability_scores.append(10)
+                
+                # Calculate overall sustainability prediction
+                if morning_sustainability_scores:
+                    avg_sustainability = sum(morning_sustainability_scores) / len(morning_sustainability_scores)
+                    sustainability['sustainability_score'] = avg_sustainability
+                    
+                    if avg_sustainability >= 70:
+                        sustainability['expected_duration'] = '4+ hours'
+                        sustainability['failure_risk'] = 'low'
+                    elif avg_sustainability >= 50:
+                        sustainability['expected_duration'] = '2-3 hours'
+                        sustainability['failure_risk'] = 'moderate'
+                    elif avg_sustainability >= 30:
+                        sustainability['expected_duration'] = '1-2 hours'
+                        sustainability['failure_risk'] = 'high'
+                    else:
+                        sustainability['expected_duration'] = '<1 hour'
+                        sustainability['failure_risk'] = 'very_high'
+                    
+                    # Identify critical hours based on patterns
+                    if avg_sustainability < 50:
+                        sustainability['critical_hours'] = ['06:00', '07:00', '08:00']
+                    elif avg_sustainability < 70:
+                        sustainability['critical_hours'] = ['07:00', '08:00']
+        
+        except Exception as e:
+            logger.warning(f"Morning sustainability prediction failed: {e}")
+            sustainability['error'] = str(e)
+        
+        return sustainability
+    
+    def _generate_overall_assessment(self, base_analysis: Dict, synoptic_analysis: Dict, 
+                                   sustainability_analysis: Dict) -> Dict:
+        """Generate overall assessment combining all analyses"""
+        
+        assessment = {
+            'overall_confidence': 'unknown',
+            'session_recommendation': 'unknown',
+            'key_risks': [],
+            'success_probability': 0,
+            'recommended_actions': []
+        }
+        
+        try:
+            base_score = base_analysis.get('score', 0)
+            synoptic_risk = synoptic_analysis.get('risk_score', 0)
+            sustainability_score = sustainability_analysis.get('sustainability_score', 0)
+            
+            # Adjust base score based on synoptic interference
+            adjusted_score = base_score
+            
+            if synoptic_risk >= 60:
+                adjusted_score = min(adjusted_score * 0.5, 4)  # Major downgrade
+                assessment['key_risks'].append('High synoptic interference risk')
+            elif synoptic_risk >= 30:
+                adjusted_score = min(adjusted_score * 0.7, 6)  # Moderate downgrade
+                assessment['key_risks'].append('Moderate synoptic interference')
+            
+            # Further adjust based on sustainability
+            if sustainability_score < 30:
+                adjusted_score = min(adjusted_score * 0.6, 5)
+                assessment['key_risks'].append('Poor morning sustainability expected')
+            elif sustainability_score < 50:
+                adjusted_score = min(adjusted_score * 0.8, 7)
+                assessment['key_risks'].append('Moderate sustainability concerns')
+            
+            # Calculate success probability
+            success_probability = min(100, max(0, (adjusted_score / 10) * 100))
+            
+            # Apply sustainability factor
+            sustainability_factor = sustainability_score / 100
+            success_probability *= sustainability_factor
+            
+            assessment['success_probability'] = success_probability
+            
+            # Generate recommendations
+            if success_probability >= 80:
+                assessment['overall_confidence'] = 'high'
+                assessment['session_recommendation'] = 'full_session_recommended'
+                assessment['recommended_actions'] = ['Plan normal session', 'Monitor for changes']
+            elif success_probability >= 60:
+                assessment['overall_confidence'] = 'moderate'
+                assessment['session_recommendation'] = 'proceed_with_caution'
+                assessment['recommended_actions'] = ['Shorter session recommended', 'Monitor closely', 'Have backup plans']
+            elif success_probability >= 40:
+                assessment['overall_confidence'] = 'low'
+                assessment['session_recommendation'] = 'high_risk_session'
+                assessment['recommended_actions'] = ['Very short session only', 'Monitor continuously', 'Expect early termination']
+            else:
+                assessment['overall_confidence'] = 'very_low'
+                assessment['session_recommendation'] = 'not_recommended'
+                assessment['recommended_actions'] = ['Avoid session', 'Conditions likely to fail', 'Wait for better patterns']
+            
+            # Add specific warnings based on analyses
+            warnings = synoptic_analysis.get('early_warning_signals', [])
+            if warnings:
+                assessment['key_risks'].extend(warnings)
+            
+            failure_risk = sustainability_analysis.get('failure_risk', 'unknown')
+            if failure_risk in ['high', 'very_high']:
+                assessment['recommended_actions'].append(f'High failure risk - {failure_risk}')
+            
+        except Exception as e:
+            logger.error(f"Overall assessment generation failed: {e}")
+            assessment['error'] = str(e)
+        
+        return assessment
+    
     def _analyze_overnight_evolution(self, base_score: int, current_hour: int) -> Dict:
         """
         Analyze overnight temperature evolution to predict peak katabatic timing
