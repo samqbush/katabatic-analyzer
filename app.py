@@ -246,7 +246,7 @@ class WindAnalyzerDashboard:
         st.subheader("📋 Recent Data")
         
         # Tabs for different data views
-        tab1, tab2, tab3, tab4 = st.tabs(["Wind Sessions", "Recent Measurements", "Daily Summary", "Export Data"])
+        tab1, tab2, tab3, tab4 = st.tabs(["Wind Sessions", "Recent Measurements", "Morning Summary", "Export Data"])
         
         with tab1:
             # Show wind sessions
@@ -321,10 +321,14 @@ class WindAnalyzerDashboard:
                 st.info("No recent measurement data available")
         
         with tab3:
-            # Daily summary
-            daily_patterns = self.analyzer.analyze_daily_patterns()
+            # Daily summary - now using morning hours only for consistency
+            daily_patterns = self.analyzer.analyze_daily_patterns(morning_only=True)
             
             if daily_patterns and 'daily_summary' in daily_patterns:
+                # Add header with data scope information
+                data_scope = daily_patterns.get('data_scope', 'Morning Hours (6-8am)')
+                st.markdown(f"### 📊 Daily Morning Wind Summary ({data_scope})")
+                
                 summary_df = pd.DataFrame.from_dict(daily_patterns['daily_summary'], orient='index')
                 summary_df.index.name = 'Date'
                 summary_df = summary_df.reset_index()
@@ -333,14 +337,22 @@ class WindAnalyzerDashboard:
                     summary_df,
                     column_config={
                         'Date': 'Date',
-                        'wind_speed_mean': st.column_config.NumberColumn('Avg Wind (mph)', format="%.1f"),
-                        'wind_speed_max': st.column_config.NumberColumn('Max Wind (mph)', format="%.1f"),
-                        'is_strong_wind_event_sum': st.column_config.NumberColumn('Strong Wind Events', format="%d")
+                        'wind_speed_mean': st.column_config.NumberColumn('Avg Morning Wind (mph)', format="%.1f"),
+                        'wind_speed_max': st.column_config.NumberColumn('Max Morning Wind (mph)', format="%.1f"),
+                        'is_strong_wind_event_sum': st.column_config.NumberColumn('Strong Wind Events (Morning)', format="%d")
                     },
                     use_container_width=True
                 )
+                
+                # Add information about the data scope and measurement counts
+                total_days = len(summary_df)
+                analysis_period = daily_patterns.get('analysis_period', 'Unknown period')
+                st.info(f"📊 Showing {total_days} days of morning wind data ({analysis_period})")
+                
+                # Show morning hours definition
+                st.markdown("**Morning Hours Definition:** 6:00 AM - 8:00 AM (Morrison Local Time)")
             else:
-                st.info("No daily summary data available")
+                st.info("No morning wind data available for the selected period")
         
         with tab4:
             # Export functionality
@@ -604,7 +616,11 @@ class WindAnalyzerDashboard:
                 )
                 
                 fig_daily.update_layout(
-                    title="Daily Average Morning Wind Speed (Wing Foiling Conditions)",
+                    title={
+                        'text': "Daily Average Morning Wind Speed (Wing Foiling Conditions)<br><sub>Based on 6:00 AM - 8:00 AM measurements</sub>",
+                        'x': 0.5,
+                        'xanchor': 'center'
+                    },
                     xaxis_title="Date",
                     yaxis_title="Avg Wind Speed (mph)",
                     height=300,

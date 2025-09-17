@@ -92,13 +92,14 @@ class WindAnalyzer:
         
         return pd.Series(np.select(conditions, choices, default='Unknown'), index=wind_speeds.index)
     
-    def analyze_daily_patterns(self, start_date: str = None, end_date: str = None) -> Dict:
+    def analyze_daily_patterns(self, start_date: str = None, end_date: str = None, morning_only: bool = False) -> Dict:
         """
         Analyze daily wind patterns
         
         Args:
             start_date (str): Start date (YYYY-MM-DD)
             end_date (str): End date (YYYY-MM-DD)
+            morning_only (bool): Only analyze morning hours data (6-8am)
             
         Returns:
             Dict: Daily pattern analysis results
@@ -109,8 +110,8 @@ class WindAnalyzer:
         if not start_date:
             start_date = get_date_string(get_morrison_now() - timedelta(days=7))
         
-        # Get all wind data for the period
-        df = self.db.get_wind_data(start_date, end_date)
+        # Get wind data for the period with optional morning filtering
+        df = self.db.get_wind_data(start_date, end_date, morning_only=morning_only)
         
         if df.empty:
             return {}
@@ -145,7 +146,9 @@ class WindAnalyzer:
             'hourly_morning_patterns': hourly_stats.to_dict('index'),
             'day_of_week_patterns': dow_stats.to_dict('index'),
             'total_strong_wind_events': int(df['is_strong_wind_event'].sum()),
-            'analysis_period': f"{start_date} to {end_date}"
+            'analysis_period': f"{start_date} to {end_date}",
+            'morning_only': morning_only,
+            'data_scope': 'Morning Hours (6-8am)' if morning_only else 'All Day (24 Hours)'
         }
     
     def get_event_summary(self, days: int = 7) -> Dict:
