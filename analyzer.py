@@ -376,3 +376,6 @@ class WindAnalyzer:
             pd.DataFrame: Wind sessions in the date range
         """
         return self.db.get_wind_sessions(start_date=start_date, end_date=end_date)
+
+# Backward compatibility / typo alias expected by some legacy tests
+KatabticAnalyzer = WindAnalyzer  # NOTE: original misspelling preserved for compatibility

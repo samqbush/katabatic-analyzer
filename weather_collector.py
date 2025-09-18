@@ -181,12 +181,30 @@ class WeatherDataCollector:
                 location_records = self._collect_location_historical(start_date, end_date, location_key)
                 all_records.extend(location_records)
                 
-                # Rate limiting
-                time.sleep(self.rate_limit_delay)
+                # Much more aggressive rate limiting for Visual Crossing
+                time.sleep(max(10, self.rate_limit_delay * 3))  # At least 10 seconds between requests
                 
             except Exception as e:
-                logger.error(f"Failed to collect historical data for {location_key}: {e}")
-                continue
+                error_msg = str(e).lower()
+                if "429" in error_msg or "rate limit" in error_msg:
+                    logger.warning(f"Rate limit hit for {location_key}, waiting 300 seconds (5 min)...")
+                    time.sleep(300)  # Much longer wait for Visual Crossing
+                    # Retry once with exponential backoff
+                    try:
+                        location_records = self._collect_location_historical(start_date, end_date, location_key)
+                        all_records.extend(location_records)
+                        # Add extra delay after successful retry
+                        time.sleep(30)
+                    except Exception as retry_e:
+                        retry_msg = str(retry_e).lower()
+                        if "429" in retry_msg:
+                            logger.error(f"Still rate limited after 5min wait for {location_key}. Skipping this location for now.")
+                        else:
+                            logger.error(f"Retry failed for {location_key}: {retry_e}")
+                        continue
+                else:
+                    logger.error(f"Failed to collect historical data for {location_key}: {e}")
+                    continue
         
         logger.info(f"Collected {len(all_records)} historical weather records")
         return all_records

@@ -24,6 +24,11 @@ from timezone_utils import (
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+
+class RateLimitExceeded(Exception):
+    """Raised when the Ecowitt API daily/hourly interface access limit is reached."""
+    pass
+
 class EcowittCollector:
     """Handles data collection from Ecowitt API"""
     
@@ -93,7 +98,11 @@ class EcowittCollector:
             
             # Check API response code
             if data.get('code') != 0:
-                raise Exception(f"API returned error code {data.get('code')}: {data.get('msg', 'Unknown error')}")
+                # Ecowitt specific rate limit pattern (code -1 with message about upper limit)
+                msg = data.get('msg', 'Unknown error')
+                if data.get('code') == -1 and 'upper limit' in msg.lower():
+                    raise RateLimitExceeded(f"Rate limit reached: {msg}")
+                raise Exception(f"API returned error code {data.get('code')}: {msg}")
             
             logger.info(f"Successfully retrieved data from API")
             return data

@@ -49,6 +49,11 @@ class SynopticPatternDetector:
         analysis['katabatic_disruption_risk'] = self._calculate_disruption_risk(analysis)
         
         return analysis
+
+# Backward compatibility alias for older test/import expectations
+class SynopticDetector(SynopticPatternDetector):
+    """Compatibility alias: legacy name referenced in older tests."""
+    pass
     
     def _detect_synoptic_indicators(self, target_date: str) -> Dict:
         """Detect indicators of synoptic weather patterns"""
