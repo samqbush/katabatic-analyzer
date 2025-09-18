@@ -132,6 +132,39 @@ class RawDataCausationAnalyzer:
 
         return pd.DataFrame(grouped)
 
+    def get_weather_station_info(self, start_date: str, end_date: str) -> Dict:
+        """Get information about weather stations used for temperature differentials"""
+        with sqlite3.connect(DATABASE_CONFIG['path']) as conn:
+            query = """
+                SELECT location_key, location_name, datetime, 
+                       COUNT(*) as record_count,
+                       MIN(datetime) as first_record,
+                       MAX(datetime) as last_record
+                FROM weather_data 
+                WHERE DATE(datetime) BETWEEN ? AND ?
+                  AND strftime('%H', datetime) IN ('23','00','01','02','03','04','05','06')
+                GROUP BY location_key, location_name
+                ORDER BY location_key
+            """
+            df = pd.read_sql_query(query, conn, params=[start_date, end_date])
+            
+            result = {
+                'stations_found': len(df),
+                'date_range': f"{start_date} to {end_date}",
+                'stations': []
+            }
+            
+            for _, row in df.iterrows():
+                result['stations'].append({
+                    'location_key': row['location_key'],
+                    'location_name': row['location_name'],
+                    'records': int(row['record_count']),
+                    'first_data': row['first_record'],
+                    'last_data': row['last_record']
+                })
+            
+            return result
+
     def _detect_sessions_on_demand(self, date: str) -> pd.DataFrame:
         """Detect sessions on-demand for days with significant wind activity but no stored sessions"""
         try:

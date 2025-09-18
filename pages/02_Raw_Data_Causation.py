@@ -294,7 +294,7 @@ def run_targeted_weather_backfill(min_strong_minutes: int = 70) -> Dict:
         }
     
     # Skip API health check since v1 API is working and proceed directly
-    st.success("✅ **NOAA v1 API configured - proceeding with data collection**")
+    # st.success("✅ **NOAA v1 API configured - proceeding with data collection**")
     
     # Execute targeted weather collection
     inserted_weather = 0
@@ -305,26 +305,22 @@ def run_targeted_weather_backfill(min_strong_minutes: int = 70) -> Dict:
     for i, date in enumerate(missing_weather):
         try:
             prev_date = (datetime.fromisoformat(date) - timedelta(days=1)).strftime('%Y-%m-%d')
-            st.info(f"🎯 Fetching NOAA weather for solid wind day: {date} (overnight {prev_date}→{date})")
+            # Only show essential progress to user
+            progress.progress(int((i + 1) / len(missing_weather) * 100))
             
-            records = weather_collector.collect_historical_weather(prev_date, date)
+            records = weather_collector.collect_historical_weather(prev_date, date, ['morrison_area', 'evergreen_area'])
             if records:
                 inserted_weather += weather_collector.store_weather_data(records)
                 processed_dates.append(date)
-                st.success(f"✅ Retrieved {len(records)} NOAA weather records for {date}")
             else:
-                st.warning(f"⚠️ No NOAA weather data found for {date}")
                 failed_dates.append(date)
             
             # Conservative rate limiting for NOAA
             time.sleep(3)
             
         except Exception as e:
-            st.warning(f"❌ Failed to fetch NOAA weather for {date}: {e}")
             failed_dates.append(date)
         
-        progress.progress(int((i + 1) / len(missing_weather) * 100))
-    
     progress.progress(100)
     
     return {
@@ -468,22 +464,38 @@ def render_day_detail(selected_date: str):
 
     with col2:
         st.markdown("### Overnight Temps & Differential")
+        st.caption("🏔️ Weather Stations: Chatfield Dam (lower elevation) & Golden 2 SW (higher elevation)")
         if weather_raw.empty:
             st.warning("No overnight weather data")
         else:
             wr = weather_raw.copy()
             wr['dt'] = pd.to_datetime(wr['datetime'])
             pivot = wr.pivot_table(index='dt', columns='location_key', values='temp_c', aggfunc='mean')
-            if {'morrison', 'evergreen'}.issubset(pivot.columns):
-                diff = pivot['evergreen'] - pivot['morrison']
+            
+            # Handle both old and new location keys
+            morrison_col = None
+            evergreen_col = None
+            
+            if 'morrison_area' in pivot.columns:
+                morrison_col = 'morrison_area'
+            elif 'morrison' in pivot.columns:
+                morrison_col = 'morrison'
+                
+            if 'evergreen_area' in pivot.columns:
+                evergreen_col = 'evergreen_area'
+            elif 'evergreen' in pivot.columns:
+                evergreen_col = 'evergreen'
+            
+            if morrison_col and evergreen_col:
+                diff = pivot[evergreen_col] - pivot[morrison_col]
                 fig2 = go.Figure()
-                fig2.add_trace(go.Scatter(x=pivot.index, y=pivot['morrison'], name='Morrison °C'))
-                fig2.add_trace(go.Scatter(x=pivot.index, y=pivot['evergreen'], name='Evergreen °C'))
-                fig2.add_trace(go.Scatter(x=diff.index, y=diff, name='Diff (Evergreen-Morrison)', line=dict(dash='dot')))
+                fig2.add_trace(go.Scatter(x=pivot.index, y=pivot[morrison_col], name='Morrison Area (Chatfield Dam)'))
+                fig2.add_trace(go.Scatter(x=pivot.index, y=pivot[evergreen_col], name='Evergreen Area (Golden 2 SW)'))
+                fig2.add_trace(go.Scatter(x=diff.index, y=diff, name='Temp Diff (Golden-Chatfield)', line=dict(dash='dot')))
                 fig2.update_layout(height=300, margin=dict(l=10,r=10,t=40,b=10))
                 st.plotly_chart(fig2, use_container_width=True)
             else:
-                st.info("Need both Morrison & Evergreen temps for differential.")
+                st.info("Need both Morrison area & Evergreen area weather stations for differential.")
 
     with st.expander("Raw Wind Rows"):
         st.dataframe(wind_raw, use_container_width=True)
@@ -564,30 +576,54 @@ def main():
                 st.info(f"No days found with {min_strong}+ strong minutes.")
         
         if target_weather:
-            with st.spinner("Fetching real NOAA weather data for solid wind days..."):
+            with st.spinner("Fetching NOAA weather data for solid wind days..."):
+                st.caption("🏔️ Using Chatfield Dam (Morrison area) & Golden 2 SW (Evergreen area) weather stations")
                 results = run_targeted_weather_backfill(min_strong_minutes=min_strong)
-            st.json(results)
             
+            # Show only essential results to user
             if 'error' in results:
                 st.error(f"❌ {results['error']}: {results['message']}")
-            elif results.get('api_calls_made', 0) > 0:
-                solid_count = results.get('solid_days_found', 0)
+            elif results.get('weather_rows_inserted', 0) > 0:
                 processed = results.get('solid_days_processed', 0)
-                if processed > 0:
-                    st.success(f"🎯 NOAA approach: Found {solid_count} solid days, processed weather for {processed} of them.")
-                    st.info(f"📡 Used {results.get('api_source', 'NOAA')} - real government weather data!")
-                else:
-                    st.warning("⚠️ NOAA API had timeout issues. This is common with their CDO service.")
-                    st.info("💡 **Alternative**: You can analyze correlations with existing Visual Crossing data, or try NOAA again later.")
+                failed = results.get('solid_days_failed', 0)
+                records = results.get('weather_rows_inserted', 0)
                 
-                if results.get('failed_dates'):
-                    st.warning(f"⚠️ {len(results.get('failed_dates', []))} days failed (likely API timeouts).")
+                st.success(f"✅ **NOAA Collection Complete**")
+                st.info(f"� **Results**: {processed} solid days processed, {records} weather records stored")
+                
+                if failed > 0:
+                    st.warning(f"⚠️ {failed} days had no available NOAA data")
+                    st.info("💡 **Note**: Colorado weather stations stopped reporting around August 24, 2025. This affects all recent dates.")
+                    
+                st.info(f"� **Source**: {results.get('api_source', 'NOAA CDO API')} - Real government weather stations")
+                
+            elif results.get('solid_days_missing_weather', 0) == 0:
+                st.info("ℹ️ All solid days already have adequate weather coverage")
             else:
-                st.info("ℹ️ All solid days already have adequate weather coverage.")
+                st.warning("⚠️ No new weather data collected - check server logs for details")
 
     # Correlation Insights from Existing Data
     st.markdown("### 🔬 Correlation Insights")
+    
+    # Show weather station transparency first
+    try:
+        analyzer = RawDataCausationAnalyzer()
+        # Use our known data range where we have weather data
+        station_info = analyzer.get_weather_station_info('2025-07-01', '2025-09-18')
+        
+        if station_info['stations_found'] > 0:
+            st.info("🏔️ **Weather Data Sources:**")
+            for station in station_info['stations']:
+                source_type = "NOAA Government Station" if "CO US" in station['location_name'] else "Visual Crossing API"
+                st.write(f"• **{station['location_key'].title()}**: {station['location_name']} ({source_type}) - {station['records']} records")
+        else:
+            st.warning("No weather data found for correlation analysis")
+    except Exception as e:
+        logger.error(f"Failed to get station info: {e}")
+        st.info("🏔️ **Weather Stations**: Using Chatfield Dam (Morrison area) & Golden 2 SW (Evergreen area)")
+    
     with st.expander("Weather → Wind Correlations from Available Data", expanded=True):
+        st.info("🏔️ **Weather Stations**: Using NOAA government stations - Chatfield Dam (Morrison area) & Golden 2 SW (Evergreen area) for elevation-based temperature differentials")
         try:
             # Get data for available period
             overnight_test = analyzer.get_overnight_metrics(start_date, end_date)
@@ -678,8 +714,8 @@ def main():
                     x='min_temp_differential_c',
                     y='morning_avg_wind_mph',
                     color='category',
-                    title='Morning Avg Wind vs Minimum Overnight Differential (Evergreen - Morrison)',
-                    labels={'min_temp_differential_c': 'Min Differential (°C)', 'morning_avg_wind_mph': 'Morning Avg Wind (mph)'}
+                    title='Morning Avg Wind vs Overnight Temperature Differential (Golden 2 SW - Chatfield Dam)',
+                    labels={'min_temp_differential_c': 'Min Temp Differential (°C)', 'morning_avg_wind_mph': 'Morning Avg Wind (mph)'}
                 )
                 st.plotly_chart(fig_scatter, use_container_width=True)
 

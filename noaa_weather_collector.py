@@ -43,20 +43,20 @@ class NOAAWeatherCollector:
         else:
             logger.info("No NOAA token - trying v1 API without authentication")
         
-        # Better weather stations for Front Range elevation analysis
-        # Using stations that better represent elevation differences for katabatic wind analysis
+        # Weather stations for Front Range elevation analysis
+        # Primary stations for best elevation differential, with reliable backups
         self.stations = {
-            'morrison': [
-                # Lower elevation stations for Morrison area (5675 ft)
-                {'id': 'USC00051294', 'name': 'CHATFIELD DAM CO US', 'distance': 8, 'elevation': 5500},  # Near Morrison
-                {'id': 'USC00050848', 'name': 'DENVER STAPLETON INTL AP CO US', 'distance': 25, 'elevation': 5400},  # Denver
-                {'id': 'USC00055984', 'name': 'LITTLETON CO US', 'distance': 10, 'elevation': 5300}  # Fallback
+            'morrison_area': [
+                # Primary: Lower elevation station for Morrison area (5675 ft)
+                {'id': 'USC00051294', 'name': 'CHATFIELD DAM CO US', 'distance': 8, 'elevation': 5500},
+                # Backup: Reliable Denver station (active through Aug 2025)
+                {'id': 'USC00050848', 'name': 'DENVER STAPLETON INTL AP CO US', 'distance': 25, 'elevation': 5400}
             ],
-            'evergreen': [
-                # Higher elevation stations for Evergreen area (7220 ft) 
-                {'id': 'USC00052759', 'name': 'GOLDEN 2 SW CO US', 'distance': 15, 'elevation': 6200},  # Foothills
-                {'id': 'USC00050848', 'name': 'DENVER STAPLETON INTL AP CO US', 'distance': 30, 'elevation': 5400},  # Fallback
-                {'id': 'USC00055984', 'name': 'LITTLETON CO US', 'distance': 20, 'elevation': 5300}  # Fallback
+            'evergreen_area': [
+                # Primary: Higher elevation station for Evergreen area (7220 ft) 
+                {'id': 'USC00052759', 'name': 'GOLDEN 2 SW CO US', 'distance': 15, 'elevation': 6200},
+                # Backup: Reliable Denver station (active through Aug 2025)
+                {'id': 'USC00050848', 'name': 'DENVER STAPLETON INTL AP CO US', 'distance': 30, 'elevation': 5400}
             ]
         }
         
@@ -190,29 +190,29 @@ class NOAAWeatherCollector:
         
         records = []
         
-        # Try multiple stations until we get data (some may be inactive)
+        # Use only the primary station for each location - no fallbacks
         stations_to_try = self.stations.get(location_key, [])
-        for station in stations_to_try[:3]:  # Try top 3 closest stations
-            station_id = station['id']
-            logger.info(f"Trying station {station_id} ({station.get('name', 'Unknown')}) for {location_key}")
+        if not stations_to_try:
+            logger.warning(f"No stations configured for location {location_key}")
+            return records
             
-            try:
-                station_data = self._get_station_data(station_id, start_date, end_date)
-                
-                if station_data:
-                    # Process and format the data
-                    processed_records = self._process_noaa_response(station_data, location_key, station)
-                    records.extend(processed_records)
-                    logger.info(f"Successfully got {len(processed_records)} records from {station_id}")
-                    break  # Got data, no need to try other stations
-                else:
-                    logger.info(f"No data returned from station {station_id}")
-                
-            except Exception as e:
-                logger.warning(f"Failed to get data from station {station_id}: {e}")
-                continue
+        station = stations_to_try[0]  # Use only the first (primary) station
+        station_id = station['id']
+        logger.info(f"Trying station {station_id} ({station.get('name', 'Unknown')}) for {location_key}")
+        
+        try:
+            station_data = self._get_station_data(station_id, start_date, end_date)
             
-            time.sleep(1)  # Brief pause between station attempts
+            if station_data:
+                # Process and format the data
+                processed_records = self._process_noaa_response(station_data, location_key, station)
+                records.extend(processed_records)
+                logger.info(f"Successfully got {len(processed_records)} records from {station_id}")
+            else:
+                logger.info(f"No data available from {station_id} for date range {start_date} to {end_date}")
+            
+        except Exception as e:
+            logger.warning(f"Failed to get data from station {station_id}: {e}")
         
         logger.info(f"Retrieved {len(records)} historical records for {location_key}")
         return records
@@ -356,9 +356,13 @@ class NOAAWeatherCollector:
                 cursor = conn.cursor()
                 
                 for record in records:
-                    # Get location name from config
+                    # Get location name from config with weather station info
                     location = LOCATION_CONFIG.get(record['location_key'], {})
-                    location_name = location.get('name', record['location_key'].title())
+                    base_name = location.get('name', record['location_key'].title())
+                    
+                    # Add weather station info for transparency 
+                    station_info = record.get('station_name', 'Unknown Station')
+                    location_name = f"{base_name} ({station_info})"
                     
                     # Convert datetime to epoch
                     dt = datetime.fromisoformat(record['datetime'])

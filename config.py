@@ -52,6 +52,20 @@ LOCATION_CONFIG = {
         'lon': -105.3281,
         'elevation_ft': 7220,
         'description': 'Higher elevation reference point'
+    },
+    'morrison_area': {
+        'name': 'Morrison Area (Chatfield Dam)',
+        'lat': 39.6544,
+        'lon': -105.1989,
+        'elevation_ft': 5500,
+        'description': 'Lower elevation weather station area'
+    },
+    'evergreen_area': {
+        'name': 'Evergreen Area (Golden 2 SW)',
+        'lat': 39.6381,
+        'lon': -105.3281,
+        'elevation_ft': 6200,
+        'description': 'Higher elevation weather station area'
     }
 }
 
