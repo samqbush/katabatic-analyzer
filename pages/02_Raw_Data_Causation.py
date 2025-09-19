@@ -198,134 +198,6 @@ def run_backfill(dry_run_only: bool = True, max_days: int = 400) -> Dict:
         'api_calls_made': api_calls_made,
     }
 
-def run_targeted_weather_backfill(min_strong_minutes: int = 70) -> Dict:
-    """Pull overnight weather data specifically for solid wind days to maximize API value.
-    
-    Args:
-        min_strong_minutes: Minimum strong minutes to qualify as a "solid" day
-        
-    Returns:
-        Dict: Targeted backfill results focusing on high-value days
-    """
-    from database import WindDatabase
-    import sqlite3
-    from config import DATABASE_CONFIG
-    from noaa_weather_collector import NOAAWeatherCollector
-    
-    # Known solid days from user's analysis (70+ strong minutes)
-    known_solid_days = [
-        '2025-08-14', '2025-09-15', '2025-07-13', '2025-07-28', '2025-08-15', 
-        '2025-09-01', '2025-07-02', '2025-09-17', '2025-07-26', '2025-07-27'
-    ]
-    
-    # Filter out very recent dates (NOAA data typically has 1-2 day lag)
-    from datetime import datetime, timedelta
-    cutoff_date = (datetime.now() - timedelta(days=3)).strftime('%Y-%m-%d')
-    available_solid_days = [date for date in known_solid_days if date <= cutoff_date]
-    recent_solid_days = [date for date in known_solid_days if date > cutoff_date]
-    
-    st.info(f"🎯 **Targeting {len(available_solid_days)} solid wind days** with available NOAA data")
-    if recent_solid_days:
-        st.warning(f"⏳ **Note**: {len(recent_solid_days)} recent days ({', '.join(recent_solid_days)}) may not have NOAA data yet (1-3 day reporting lag)")
-    
-    # Check which solid days already have weather data
-    with sqlite3.connect(DATABASE_CONFIG['path']) as conn:
-        weather_df = pd.read_sql_query(
-            """
-            SELECT DATE(datetime) as date, COUNT(*) as cnt
-            FROM weather_data
-            WHERE strftime('%H', datetime) IN ('23','00','01','02','03','04','05','06')
-            GROUP BY DATE(datetime)
-            """,
-            conn,
-        )
-    
-    weather_map = dict(zip(weather_df['date'], weather_df['cnt'])) if not weather_df.empty else {}
-    
-    # Find solid days missing adequate weather coverage
-    missing_weather = []
-    has_weather = []
-    
-    for date in available_solid_days:
-        prev_date = (datetime.fromisoformat(date) - timedelta(days=1)).strftime('%Y-%m-%d')
-        combined_count = weather_map.get(prev_date, 0) + weather_map.get(date, 0)
-        if combined_count < 10:  # Need overnight coverage
-            missing_weather.append(date)
-        else:
-            has_weather.append(date)
-    
-    st.info(f"📊 **Status**: {len(has_weather)} solid days have weather data, {len(missing_weather)} need weather data")
-    if recent_solid_days:
-        st.info(f"📅 **Recent days excluded**: {len(recent_solid_days)} days too recent for NOAA data")
-    
-    if not missing_weather:
-        return {
-            'mode': 'targeted_weather_noaa',
-            'solid_days_found': len(available_solid_days),
-            'solid_days_missing_weather': 0,
-            'message': 'All available solid days already have weather coverage',
-            'days_with_weather': has_weather,
-            'recent_days_excluded': recent_solid_days
-        }
-    
-    # Test NOAA API health before proceeding
-    weather_collector = NOAAWeatherCollector()
-    
-    if not weather_collector.api_token:
-        return {
-            'mode': 'targeted_weather_noaa',
-            'error': 'NOAA_CDO_TOKEN not found',
-            'message': 'Please get a free NOAA token at https://www.ncdc.noaa.gov/cdo-web/token and add to .env file',
-            'solid_days_found': len(known_solid_days),
-            'solid_days_missing_weather': len(missing_weather),
-        }
-    
-    # Skip API health check since v1 API is working and proceed directly
-    # st.success("✅ **NOAA v1 API configured - proceeding with data collection**")
-    
-    # Execute targeted weather collection
-    inserted_weather = 0
-    processed_dates = []
-    failed_dates = []
-    
-    progress = st.progress(0)
-    for i, date in enumerate(missing_weather):
-        try:
-            prev_date = (datetime.fromisoformat(date) - timedelta(days=1)).strftime('%Y-%m-%d')
-            # Only show essential progress to user
-            progress.progress(int((i + 1) / len(missing_weather) * 100))
-            
-            records = weather_collector.collect_historical_weather(prev_date, date, ['morrison_area', 'evergreen_area'])
-            if records:
-                inserted_weather += weather_collector.store_weather_data(records)
-                processed_dates.append(date)
-            else:
-                failed_dates.append(date)
-            
-            # Conservative rate limiting for NOAA
-            time.sleep(3)
-            
-        except Exception as e:
-            failed_dates.append(date)
-        
-    progress.progress(100)
-    
-    return {
-        'mode': 'targeted_weather_noaa',
-        'solid_days_found': len(known_solid_days),
-        'solid_days_missing_weather': len(missing_weather),
-        'solid_days_processed': len(processed_dates),
-        'solid_days_failed': len(failed_dates),
-        'weather_rows_inserted': inserted_weather,
-        'solid_days_list': known_solid_days,
-        'processed_dates': processed_dates,
-        'failed_dates': failed_dates,
-        'days_with_weather': has_weather,
-        'api_calls_made': len(processed_dates) + len(failed_dates),
-        'api_source': 'NOAA CDO API (government weather stations)',
-        'api_status': 'healthy'
-    }
-
 st.set_page_config(page_title="Raw Data & Causation", page_icon="📂")
 logger = logging.getLogger(__name__)
 
@@ -456,7 +328,7 @@ def render_day_detail(selected_date: str):
             st.warning("No overnight weather data")
         else:
             wr = weather_raw.copy()
-            wr['dt'] = pd.to_datetime(wr['datetime'])
+            wr['dt'] = pd.to_datetime(wr['datetime'], format='mixed')
             pivot = wr.pivot_table(index='dt', columns='location_key', values='temp_c', aggfunc='mean')
             
             # Handle both old and new location keys
@@ -536,7 +408,11 @@ def main():
     # Check if we have existing data for correlation analysis
     existing_data_note = ""
     try:
-        test_overnight = analyzer.get_overnight_metrics(start_date, start_date)
+        analyzer = RawDataCausationAnalyzer()
+        # Check a reasonable recent range for existing data
+        recent_start = (get_morrison_now().date() - timedelta(days=60)).strftime('%Y-%m-%d')
+        recent_end = get_morrison_now().date().strftime('%Y-%m-%d')
+        test_overnight = analyzer.get_overnight_metrics(recent_start, recent_end)
         if not test_overnight.empty:
             existing_data_note = f"✅ Using existing weather data for correlation analysis"
         else:
@@ -546,78 +422,190 @@ def main():
     
     st.info(existing_data_note)
     
-    # Targeted Weather Backfill for Solid Days
-    st.markdown("### 🎯 NOAA Weather Backfill")
-    with st.expander("Real Weather Data for Best Wind Days", expanded=False):
-        st.write("Fetch **real** overnight weather data for days with exceptional wind (70+ strong minutes) using NOAA's free Climate Data Online API.")
-        st.info("� **Setup Required**: Get free NOAA token at https://www.ncdc.noaa.gov/cdo-web/token")
-        
-        col_threshold, col_preview, col_target = st.columns([1, 1, 1])
-        with col_threshold:
-            min_strong = st.number_input("Min Strong Minutes", min_value=50, max_value=120, value=70, step=10, 
-                                       help="Only fetch weather for days with this many strong minutes or more")
-        with col_preview:
-            preview_solid = st.button("🔍 Preview Solid Days", key="preview_solid")
-        with col_target:
-            target_weather = st.button("🎯 Fetch NOAA Weather for Solid Days", key="target_weather_noaa")
-        
-        if preview_solid:
-            analyzer = RawDataCausationAnalyzer()
-            wind_df = analyzer.get_morning_wind_metrics('2025-07-01', '2025-09-18')
-            solid_days = wind_df[wind_df['strong_minutes'] >= min_strong]
-            if not solid_days.empty:
-                st.write(f"**{len(solid_days)} solid days found with {min_strong}+ strong minutes:**")
-                preview_df = solid_days[['date', 'strong_minutes', 'best_session_quality']].copy()
-                st.dataframe(preview_df, use_container_width=True, hide_index=True)
-            else:
-                st.info(f"No days found with {min_strong}+ strong minutes.")
-        
-        if target_weather:
-            with st.spinner("Fetching NOAA weather data for solid wind days..."):
-                st.caption("🏔️ Using Wheat Ridge 2 (Morrison area) & Evergreen (higher elevation) weather stations")
-                results = run_targeted_weather_backfill(min_strong_minutes=min_strong)
-            
-            # Show only essential results to user
-            if 'error' in results:
-                st.error(f"❌ {results['error']}: {results['message']}")
-            elif results.get('weather_rows_inserted', 0) > 0:
-                processed = results.get('solid_days_processed', 0)
-                failed = results.get('solid_days_failed', 0)
-                records = results.get('weather_rows_inserted', 0)
-                
-                st.success(f"✅ **NOAA Collection Complete**")
-                st.info(f"� **Results**: {processed} solid days processed, {records} weather records stored")
-                
-                if failed > 0:
-                    st.warning(f"⚠️ {failed} days had no available NOAA data")
-                    st.info("💡 **Note**: Colorado weather stations stopped reporting around August 24, 2025. This affects all recent dates.")
-                    
-                st.info(f"� **Source**: {results.get('api_source', 'NOAA CDO API')} - Real government weather stations")
-                
-            elif results.get('solid_days_missing_weather', 0) == 0:
-                st.info("ℹ️ All solid days already have adequate weather coverage")
-            else:
-                st.warning("⚠️ No new weather data collected - check server logs for details")
+        # Date range controls
+    st.markdown("---")
+    st.markdown("### Date Range & Filters")
+    default_start, default_end = _date_bounds()
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        start_date = st.date_input("Start Date", value=default_start)
+    with col2:
+        end_date = st.date_input("End Date", value=default_end)
+    with col3:
+        include_incomplete = st.checkbox("Include Incomplete Days", value=False)
 
-    # Correlation Insights from Existing Data
-    st.markdown("### 🔬 Correlation Insights")
-    
-    # Show weather station transparency first
-    try:
-        analyzer = RawDataCausationAnalyzer()
-        # Use our known data range where we have weather data
-        station_info = analyzer.get_weather_station_info('2025-07-01', '2025-09-18')
+    daily = load_day_level(start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d'), include_incomplete)
+    selected_day = _render_summary_table(daily)
+    if selected_day:
+        render_day_detail(selected_day)
+
+    # Correlation Insights from Selected Data Range
+    if not daily.empty:
+        st.markdown("---")
+        st.markdown("### 🔬 Correlation Insights")
         
-        if station_info['stations_found'] > 0:
-            st.info("🏔️ **Weather Data Sources:**")
-            for station in station_info['stations']:
-                source_type = "NOAA Government Station" if "CO US" in station['location_name'] else "Visual Crossing API"
-                st.write(f"• **{station['location_key'].title()}**: {station['location_name']} ({source_type}) - {station['records']} records")
-        else:
-            st.warning("No weather data found for correlation analysis")
-    except Exception as e:
-        logger.error(f"Failed to get station info: {e}")
-        st.info("🏔️ **Weather Stations**: Using Wheat Ridge 2 (Morrison area) & Evergreen (higher elevation)")
+        # Show weather station transparency using selected date range
+        try:
+            analyzer = RawDataCausationAnalyzer()
+            # Use user's selected date range
+            station_info = analyzer.get_weather_station_info(start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d'))
+            
+            if station_info['stations_found'] > 0:
+                st.info("🏔️ **Weather Data Sources:**")
+                for station in station_info['stations']:
+                    source_type = "NOAA Government Station" if "CO US" in station['location_name'] else "Visual Crossing API"
+                    st.write(f"• **{station['location_key'].title()}**: {station['location_name']} ({source_type}) - {station['records']} records")
+            else:
+                st.warning("No weather data found for correlation analysis in selected date range")
+        except Exception as e:
+            logger.error(f"Failed to get station info: {e}")
+            st.info("🏔️ **Weather Stations**: Using Wheat Ridge 2 (Morrison area) & Evergreen (higher elevation)")
+        
+        with st.expander("Weather → Wind Correlations from Selected Date Range", expanded=True):
+            st.info("🏔️ **Weather Stations**: Using NOAA government stations - Wheat Ridge 2 (Morrison area) & Evergreen (higher elevation) for elevation-based temperature differentials")
+            st.warning("⚠️ **Geographic Limitation**: Previous analysis used Golden 2 SW & Chatfield Dam. Updated to use better-positioned stations closer to wind monitor location.")
+            try:
+                # Use user's selected date range instead of hardcoded dates
+                overnight_test = analyzer.get_overnight_metrics(start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d'))
+                if not overnight_test.empty:
+                    # Get wind data for the same range
+                    wind_df = analyzer.get_morning_wind_metrics(start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d'))
+                    
+                    # Merge and analyze using the daily dataframe that already has the user's date range
+                    merged_data = daily.copy()
+                    
+                    # Filter for days with both wind and weather data
+                    valid_data = merged_data.dropna(subset=['min_temp_differential_c', 'strong_minutes'])
+                    
+                    if len(valid_data) >= 5:  # Need at least 5 days for meaningful correlation
+                        st.success(f"✅ **Correlation Analysis Ready**: {len(valid_data)} days with complete weather + wind data")
+                        
+                        # Basic correlation statistics  
+                        if 'min_temp_differential_c' in valid_data.columns and 'strong_minutes' in valid_data.columns:
+                            pearson_corr = valid_data['min_temp_differential_c'].corr(valid_data['strong_minutes'])
+                            spearman_corr = valid_data['min_temp_differential_c'].corr(valid_data['strong_minutes'], method='spearman')
+                            
+                            col1, col2, col3 = st.columns(3)
+                            with col1:
+                                st.metric("Pearson Correlation", f"{pearson_corr:.3f}" if pd.notna(pearson_corr) else "—")
+                            with col2:
+                                st.metric("Spearman Correlation", f"{spearman_corr:.3f}" if pd.notna(spearman_corr) else "—")
+                            with col3:
+                                st.metric("Sample Size", len(valid_data))
+                        
+                        # Wind category breakdown analysis
+                        st.markdown("#### 📊 **Wind Quality vs Temperature Differential**")
+                        
+                        # Create wind quality categories based on strong minutes
+                        excellent_wind = valid_data[valid_data['strong_minutes'] >= 80]
+                        good_wind = valid_data[(valid_data['strong_minutes'] >= 50) & (valid_data['strong_minutes'] < 80)]
+                        moderate_wind = valid_data[(valid_data['strong_minutes'] >= 10) & (valid_data['strong_minutes'] < 50)]
+                        poor_wind = valid_data[valid_data['strong_minutes'] < 10]
+                        
+                        # Add clear definitions
+                        st.markdown("#### 🏷️ **Wind Day Categories** (Morning Strong Wind Minutes)")
+                        st.markdown("""
+                        - **Excellent** (80+ minutes): Epic wing foiling conditions - sustained strong winds throughout morning
+                        - **Good** (50+ minutes): Great wing foiling conditions - solid wind window  
+                        - **Moderate** (10-49 minutes): Marginal conditions - short wind windows
+                        - **Poor** (<10 minutes): Unflyable - minimal or no strong wind
+                        """)
+                        
+                        col1, col2, col3, col4 = st.columns(4)
+                        
+                        with col1:
+                            st.metric("Excellent Days", len(excellent_wind), 
+                                    help="80+ strong wind minutes")
+                            if not excellent_wind.empty:
+                                avg_diff = excellent_wind['min_temp_differential_c'].mean()
+                                st.write(f"**Avg Temp Diff:** {avg_diff:.1f}°C")
+                        
+                        with col2:
+                            st.metric("Good Days", len(good_wind), 
+                                    help="50+ strong wind minutes")
+                            if not good_wind.empty:
+                                avg_diff = good_wind['min_temp_differential_c'].mean()
+                                st.write(f"**Avg Temp Diff:** {avg_diff:.1f}°C")
+                        
+                        with col3:
+                            st.metric("Moderate Days", len(moderate_wind),
+                                    help="10-49 strong wind minutes") 
+                            if not moderate_wind.empty:
+                                avg_diff = moderate_wind['min_temp_differential_c'].mean()
+                                st.write(f"**Avg Temp Diff:** {avg_diff:.1f}°C")
+                        
+                        with col4:
+                            st.metric("Poor Days", len(poor_wind),
+                                    help="<10 strong wind minutes") 
+                            if not poor_wind.empty:
+                                avg_diff = poor_wind['min_temp_differential_c'].mean()
+                                st.write(f"**Avg Temp Diff:** {avg_diff:.1f}°C")
+                        
+                        # Data quality info
+                        missing_weather = len(merged_data) - len(valid_data)
+                        if missing_weather > 0:
+                            st.warning(f"⚠️ **Data Quality**: {missing_weather} days excluded due to missing temperature differential data")
+                        
+                        st.info(f"📊 **Analysis Scope**: Based on {len(valid_data)} days with complete weather + wind data from {start_date.strftime('%Y-%m-%d')} to {end_date.strftime('%Y-%m-%d')}")
+                        
+                        # Show comprehensive correlations using all valid data
+                        st.markdown("#### 🔬 **All Weather Variable Correlations**")
+                        
+                        # Calculate correlations for different variables
+                        corr_vars = ['strong_minutes', 'min_temp_differential_c']
+                        
+                        # Add other weather variables if available
+                        optional_vars = ['cloudcover_avg_pct', 'pressure_trend_mb', 'morning_avg_wind_mph', 'morning_max_wind_mph']
+                        for var in optional_vars:
+                            if var in valid_data.columns:
+                                corr_vars.append(var)
+                        
+                        if len(corr_vars) >= 3:
+                            corr_data = valid_data[corr_vars].corr()
+                            
+                            # Focus on correlations with strong_minutes
+                            wind_corr = corr_data['strong_minutes'].drop('strong_minutes')
+                            
+                            st.write("**Correlations with Strong Minutes (Selected Date Range):**")
+                            for var, corr in wind_corr.items():
+                                if pd.notna(corr):
+                                    direction = "📈" if corr > 0 else "📉"
+                                    strength = "Strong" if abs(corr) > 0.5 else "Moderate" if abs(corr) > 0.3 else "Weak"
+                                    st.write(f"{direction} **{var}**: {corr:.3f} ({strength} correlation)")
+                        
+                        # Temperature differential distribution analysis
+                        st.markdown("#### 📈 **Temperature Differential Distribution**")
+                        
+                        # Binned analysis 
+                        valid_data['temp_diff_bin'] = pd.cut(valid_data['min_temp_differential_c'], 
+                                                           bins=[-10, -5, -2, 0, 2, 10], 
+                                                           labels=['Very Cold (-10 to -5°C)', 'Cold (-5 to -2°C)', 'Mild (-2 to 0°C)', 'Warm (0 to 2°C)', 'Hot (2+ °C)'])
+                        
+                        bin_analysis = valid_data.groupby('temp_diff_bin', observed=True)['strong_minutes'].agg(['mean', 'count']).reset_index()
+                        bin_analysis.columns = ['Temperature Differential Range', 'Avg Strong Minutes', 'Days']
+                        
+                        if not bin_analysis.empty:
+                            st.dataframe(bin_analysis, use_container_width=True, hide_index=True)
+                            
+                            # Highlight best/worst conditions
+                            best_idx = bin_analysis['Avg Strong Minutes'].idxmax()
+                            worst_idx = bin_analysis['Avg Strong Minutes'].idxmin()
+                            
+                            best_cond = bin_analysis.iloc[best_idx]
+                            worst_cond = bin_analysis.iloc[worst_idx]
+                            
+                            st.info(f"""
+                            🎯 **Best Conditions**: {best_cond['Temperature Differential Range']} → {best_cond['Avg Strong Minutes']:.1f} avg strong minutes ({best_cond['Days']} days)  
+                            📉 **Worst Conditions**: {worst_cond['Temperature Differential Range']} → {worst_cond['Avg Strong Minutes']:.1f} avg strong minutes ({worst_cond['Days']} days)
+                            """)
+                    else:
+                        st.warning(f"⚠️ Insufficient data for correlation analysis: Only {len(valid_data)} days with complete weather + wind data in selected range. Need at least 5 days.")
+                else:
+                    st.warning("No overnight weather data available for selected date range")
+            except Exception as e:
+                st.warning(f"Correlation analysis unavailable: {e}")
+
+    # Correlation Explorer
     
     with st.expander("Weather → Wind Correlations from Available Data", expanded=True):
         st.info("🏔️ **Weather Stations**: Using NOAA government stations - Wheat Ridge 2 (Morrison area) & Evergreen (higher elevation) for elevation-based temperature differentials")
