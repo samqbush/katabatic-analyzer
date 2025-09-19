@@ -5,6 +5,9 @@ streamlit>=1.28.0
 pandas>=2.0.0
 numpy>=1.24.0
 
+# Statistical Analysis (Optional)
+# scipy>=1.11.0  # Uncomment for Spearman correlation and advanced statistics
+
 # Database
 sqlite3  # Built-in with Python
 

@@ -79,8 +79,19 @@ ANALYSIS_CONFIG = {
     'wind_threshold_mph': 15,    # Wind speed threshold for strong wind events
     'morning_start_hour': 6,     # 6:00 AM
     'morning_end_hour': 8,       # 8:00 AM (exclusive)
+    'extended_morning_end_hour': 9,  # 9:00 AM (for extended analysis)
     'max_wind_speed_mph': 200,   # Validation threshold
     'min_wind_speed_mph': 0,     # Validation threshold
+    
+    # Wind day quality thresholds (minutes of strong wind)
+    'excellent_day_threshold_minutes': 60,   # 60+ minutes = excellent
+    'good_day_threshold_minutes': 30,        # 30+ minutes = good
+    'marginal_day_threshold_minutes': 10,    # 10+ minutes = marginal
+    # <10 minutes = poor (implicit)
+    
+    # UI configuration ranges
+    'wind_threshold_min': 10,    # Minimum configurable wind threshold
+    'wind_threshold_max': 25,    # Maximum configurable wind threshold
 }
 
 # Display Configuration

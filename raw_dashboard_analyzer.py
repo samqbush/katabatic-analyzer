@@ -431,6 +431,212 @@ class RawDataCausationAnalyzer:
         )
         g['prob_good_day'] = g['good_days'] / g['days']
         return g.reset_index()
+    
+    def get_extended_morning_wind_metrics(self, start_date: str, end_date: str, 
+                                        wind_threshold: float = None) -> pd.DataFrame:
+        """Get morning wind metrics including extended time window (6-9am)
+        
+        Args:
+            start_date: Start date (YYYY-MM-DD)
+            end_date: End date (YYYY-MM-DD)  
+            wind_threshold: Custom wind threshold (defaults to config value)
+            
+        Returns:
+            DataFrame with extended morning metrics including 6-8am and 8-9am analysis
+        """
+        if wind_threshold is None:
+            wind_threshold = ANALYSIS_CONFIG['wind_threshold_mph']
+            
+        with sqlite3.connect(DATABASE_CONFIG['path']) as conn:
+            # Get all morning data (6-9am)
+            query = """
+                SELECT 
+                    date,
+                    strftime('%H', datetime_local) as hour,
+                    wind_speed,
+                    wind_direction,
+                    CASE WHEN wind_speed >= ? THEN 1 ELSE 0 END as is_strong_wind
+                FROM wind_data 
+                WHERE date BETWEEN ? AND ?
+                AND strftime('%H', datetime_local) IN ('06', '07', '08')
+                ORDER BY date, datetime_local
+            """
+            df = pd.read_sql_query(query, conn, params=(wind_threshold, start_date, end_date))
+            
+        if df.empty:
+            return pd.DataFrame()
+            
+        # Analyze by date and time window
+        results = []
+        for date in df['date'].unique():
+            day_data = df[df['date'] == date]
+            
+            # 6-8am analysis (traditional)
+            morning_6_8 = day_data[day_data['hour'].isin(['06', '07'])]
+            # 8-9am analysis (extended)  
+            morning_8_9 = day_data[day_data['hour'] == '08']
+            # Full 6-9am analysis
+            morning_full = day_data
+            
+            result = {
+                'date': date,
+                # Traditional 6-8am metrics
+                'morning_6_8_avg_wind': morning_6_8['wind_speed'].mean() if not morning_6_8.empty else None,
+                'morning_6_8_max_wind': morning_6_8['wind_speed'].max() if not morning_6_8.empty else None,
+                'morning_6_8_strong_minutes': morning_6_8['is_strong_wind'].sum() * 5,  # Convert to minutes
+                'morning_6_8_measurements': len(morning_6_8),
+                
+                # Extended 8-9am metrics
+                'morning_8_9_avg_wind': morning_8_9['wind_speed'].mean() if not morning_8_9.empty else None,
+                'morning_8_9_max_wind': morning_8_9['wind_speed'].max() if not morning_8_9.empty else None,
+                'morning_8_9_strong_minutes': morning_8_9['is_strong_wind'].sum() * 5,
+                'morning_8_9_measurements': len(morning_8_9),
+                
+                # Full 6-9am metrics
+                'morning_full_avg_wind': morning_full['wind_speed'].mean() if not morning_full.empty else None,
+                'morning_full_max_wind': morning_full['wind_speed'].max() if not morning_full.empty else None,
+                'morning_full_strong_minutes': morning_full['is_strong_wind'].sum() * 5,
+                'morning_full_measurements': len(morning_full),
+            }
+            results.append(result)
+            
+        return pd.DataFrame(results)
+    
+    def classify_wind_days_configurable(self, wind_df: pd.DataFrame, 
+                                      excellent_threshold: int = None,
+                                      good_threshold: int = None,
+                                      marginal_threshold: int = None) -> pd.DataFrame:
+        """Classify wind days using configurable thresholds
+        
+        Args:
+            wind_df: DataFrame with strong_minutes column
+            excellent_threshold: Minutes threshold for excellent days (default from config)
+            good_threshold: Minutes threshold for good days (default from config)
+            marginal_threshold: Minutes threshold for marginal days (default from config)
+            
+        Returns:
+            DataFrame with wind day classifications
+        """
+        df = wind_df.copy()
+        
+        # Use config defaults if not provided
+        if excellent_threshold is None:
+            excellent_threshold = ANALYSIS_CONFIG['excellent_day_threshold_minutes']
+        if good_threshold is None:
+            good_threshold = ANALYSIS_CONFIG['good_day_threshold_minutes'] 
+        if marginal_threshold is None:
+            marginal_threshold = ANALYSIS_CONFIG['marginal_day_threshold_minutes']
+            
+        # Classify days based on strong minutes
+        def classify_day(strong_minutes):
+            if pd.isna(strong_minutes):
+                return 'unknown'
+            elif strong_minutes >= excellent_threshold:
+                return 'excellent'
+            elif strong_minutes >= good_threshold:
+                return 'good'
+            elif strong_minutes >= marginal_threshold:
+                return 'marginal'
+            else:
+                return 'poor'
+        
+        # Use morning_6_8_strong_minutes if available, fallback to strong_minutes
+        minutes_col = 'morning_6_8_strong_minutes' if 'morning_6_8_strong_minutes' in df.columns else 'strong_minutes'
+        df['wind_day_category'] = df[minutes_col].apply(classify_day)
+        
+        return df
+    
+    def get_wind_pattern_analysis(self, start_date: str, end_date: str, 
+                                category_filter: str = 'excellent') -> Dict:
+        """Analyze wind patterns for specific day categories
+        
+        Args:
+            start_date: Start date (YYYY-MM-DD)
+            end_date: End date (YYYY-MM-DD)
+            category_filter: Wind day category to analyze ('excellent', 'good', etc.)
+            
+        Returns:
+            Dict with wind pattern insights for the specified category
+        """
+        # Get extended wind metrics and classify days
+        wind_df = self.get_extended_morning_wind_metrics(start_date, end_date)
+        if wind_df.empty:
+            return {'error': 'No wind data available'}
+            
+        classified_df = self.classify_wind_days_configurable(wind_df)
+        
+        # Filter to specific category
+        category_days = classified_df[classified_df['wind_day_category'] == category_filter]
+        
+        if category_days.empty:
+            return {
+                'category': category_filter,
+                'total_days': 0,
+                'message': f'No {category_filter} days found in date range'
+            }
+            
+        # Get detailed wind data for category days
+        category_dates = category_days['date'].tolist()
+        
+        with sqlite3.connect(DATABASE_CONFIG['path']) as conn:
+            placeholders = ','.join(['?'] * len(category_dates))
+            query = f"""
+                SELECT 
+                    date,
+                    strftime('%H', datetime_local) as hour,
+                    wind_speed,
+                    wind_direction
+                FROM wind_data 
+                WHERE date IN ({placeholders})
+                AND strftime('%H', datetime_local) IN ('06', '07', '08')
+                AND wind_speed >= ?
+                ORDER BY date, datetime_local
+            """
+            params = category_dates + [ANALYSIS_CONFIG['wind_threshold_mph']]
+            strong_wind_data = pd.read_sql_query(query, conn, params=params)
+        
+        analysis = {
+            'category': category_filter,
+            'total_days': len(category_days),
+            'date_range': f"{start_date} to {end_date}",
+            'avg_strong_minutes_6_8': category_days['morning_6_8_strong_minutes'].mean(),
+            'avg_strong_minutes_8_9': category_days['morning_8_9_strong_minutes'].mean(),
+            'avg_strong_minutes_full': category_days['morning_full_strong_minutes'].mean(),
+        }
+        
+        if not strong_wind_data.empty:
+            # Wind direction analysis
+            valid_directions = strong_wind_data.dropna(subset=['wind_direction'])
+            if not valid_directions.empty:
+                analysis['predominant_direction'] = valid_directions['wind_direction'].mode().iloc[0] if not valid_directions['wind_direction'].mode().empty else None
+                analysis['avg_direction'] = valid_directions['wind_direction'].mean()
+                analysis['direction_consistency'] = 1 - (valid_directions['wind_direction'].std() / 180)  # Normalized consistency
+            
+            # Hour-by-hour patterns
+            hourly_patterns = strong_wind_data.groupby('hour')['wind_speed'].agg(['mean', 'count']).round(2)
+            analysis['hourly_patterns'] = hourly_patterns.to_dict('index')
+            
+            # Transition analysis (6-8am vs 8-9am strength)
+            transition_data = []
+            for date in category_dates:
+                day_6_8 = category_days[category_days['date'] == date]['morning_6_8_strong_minutes'].iloc[0]
+                day_8_9 = category_days[category_days['date'] == date]['morning_8_9_strong_minutes'].iloc[0]
+                if pd.notna(day_6_8) and pd.notna(day_8_9):
+                    transition_data.append({
+                        'date': date,
+                        'continues_strong': day_8_9 >= 15,  # 8-9am has at least 15 min strong wind
+                        'ratio_8_9_to_6_8': day_8_9 / max(day_6_8, 1)  # Avoid division by zero
+                    })
+            
+            if transition_data:
+                transition_df = pd.DataFrame(transition_data)
+                analysis['transition_analysis'] = {
+                    'days_continuing_strong': transition_df['continues_strong'].sum(),
+                    'continuation_rate': transition_df['continues_strong'].mean(),
+                    'avg_strength_ratio': transition_df['ratio_8_9_to_6_8'].mean()
+                }
+        
+        return analysis
 
 
 __all__ = [
