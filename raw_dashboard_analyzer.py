@@ -224,8 +224,8 @@ class RawDataCausationAnalyzer:
         if wdf.empty:
             return pd.DataFrame(columns=[f.name for f in OvernightMetrics.__dataclass_fields__.values()])
 
-        # Parse datetime
-        wdf['dt'] = pd.to_datetime(wdf['datetime'])
+        # Parse datetime with mixed formats
+        wdf['dt'] = pd.to_datetime(wdf['datetime'], format='mixed')
         wdf['date'] = wdf['dt'].dt.strftime('%Y-%m-%d')
         wdf['hour'] = wdf['dt'].dt.hour
 
@@ -261,8 +261,20 @@ class RawDataCausationAnalyzer:
             diff_change_rate = None
             cooling_rate = None
             sources = ['weather_data']
-            if {'morrison', 'evergreen'}.issubset(pivot.columns):
-                differential_series = pivot['evergreen'] - pivot['morrison']
+            
+            # Check for new NOAA location keys first, then fall back to old keys
+            morrison_col = None
+            evergreen_col = None
+            
+            if 'morrison_area' in pivot.columns and 'evergreen_area' in pivot.columns:
+                morrison_col = 'morrison_area'
+                evergreen_col = 'evergreen_area'
+            elif 'morrison' in pivot.columns and 'evergreen' in pivot.columns:
+                morrison_col = 'morrison'
+                evergreen_col = 'evergreen'
+            
+            if morrison_col and evergreen_col:
+                differential_series = pivot[evergreen_col] - pivot[morrison_col]
                 if not differential_series.empty:
                     min_diff = float(differential_series.min())  # most negative = strongest inversion
                     peak_ts = differential_series.idxmin()

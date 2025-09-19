@@ -17,17 +17,16 @@ from config import ANALYSIS_CONFIG
 from typing import Dict, List
 
 # Backfill helpers
-def run_backfill(dry_run_only: bool = True, max_days: int = 400, daily_limit: int = 8, skip_weather_api: bool = False) -> Dict:
+def run_backfill(dry_run_only: bool = True, max_days: int = 400, skip_weather_api: bool = False) -> Dict:
     """Scan (and optionally fill) wind + overnight weather gaps from 2025-07-01 onward.
 
     Execution mode fetches only missing dates (per-category) to minimize API usage.
-    Includes rate limiting, retry logic, and daily limits.
+    Includes rate limiting and retry logic.
     
     Args:
         dry_run_only: If True, only scan gaps without fetching
         max_days: Maximum historical days to consider  
-        daily_limit: Maximum API calls per execution (prevents rate limits)
-        skip_weather_api: If True, skip Visual Crossing weather API calls entirely
+        skip_weather_api: If True, skip NOAA weather API calls entirely
         
     Returns:
         Dict: Structured result with counts and sample gap lists.
@@ -36,7 +35,7 @@ def run_backfill(dry_run_only: bool = True, max_days: int = 400, daily_limit: in
     import sqlite3
     from config import DATABASE_CONFIG
     from data_collector import EcowittCollector
-    from weather_collector import WeatherDataCollector
+    from noaa_weather_collector import NOAAWeatherCollector  # Use NOAA for all weather data
 
     start_date = '2025-07-01'
     today = get_morrison_now().date().strftime('%Y-%m-%d')
@@ -98,7 +97,7 @@ def run_backfill(dry_run_only: bool = True, max_days: int = 400, daily_limit: in
     # Execute filling
     db = WindDatabase()
     wind_collector = EcowittCollector()
-    weather_collector = WeatherDataCollector()
+    weather_collector = NOAAWeatherCollector()  # Use NOAA for consistent data sources
 
     inserted_wind = 0
     inserted_weather = 0
@@ -113,10 +112,6 @@ def run_backfill(dry_run_only: bool = True, max_days: int = 400, daily_limit: in
     failed_wind_dates: List[str] = []
     api_calls_made = 0
     for d in wind_gaps:
-        if api_calls_made >= daily_limit:
-            st.warning(f"⚠️ Reached daily API limit ({daily_limit}). Remaining gaps will be processed next time.")
-            break
-            
         try:
             records = wind_collector.collect_single_date(d)
             api_calls_made += 1
@@ -151,33 +146,29 @@ def run_backfill(dry_run_only: bool = True, max_days: int = 400, daily_limit: in
     failed_weather_dates: List[str] = []
     if not skip_weather_api:
         for d in weather_gaps:
-            if api_calls_made >= daily_limit:
-                st.warning(f"⚠️ Reached daily API limit ({daily_limit}). Weather backfill will resume next time.")
-                break
-                
             prev = (datetime.fromisoformat(d) - timedelta(days=1)).strftime('%Y-%m-%d')
             try:
-                records = weather_collector.collect_historical_weather(prev, d)
+                records = weather_collector.collect_historical_weather(prev, d, ['morrison_area', 'evergreen_area'])
                 api_calls_made += 1
                 if records:
                     inserted_weather += weather_collector.store_weather_data(records)
                     weather_fetched_dates.append(d)
-                time.sleep(15)  # Very conservative rate limiting (15s between weather requests)
+                time.sleep(3)  # Conservative rate limiting for NOAA (3s between requests)
             except Exception as e:
                 error_msg = str(e).lower()
                 if "429" in error_msg or "rate limit" in error_msg:
                     st.warning(f"⚠️ Visual Crossing rate limit hit at {d}. Waiting 5 minutes...")
                     failed_weather_dates.append(d)
-                    time.sleep(300)  # 5 minute wait for Visual Crossing
+                    time.sleep(30)  # Brief wait for NOAA retry
                     # Retry once
                     try:
-                        records = weather_collector.collect_historical_weather(prev, d)
+                        records = weather_collector.collect_historical_weather(prev, d, ['morrison_area', 'evergreen_area'])
                         api_calls_made += 1
                         if records:
                             inserted_weather += weather_collector.store_weather_data(records)
                             weather_fetched_dates.append(d)
                             failed_weather_dates.remove(d)
-                        time.sleep(30)  # Extra delay after successful retry
+                        time.sleep(5)  # Brief delay after successful retry
                     except Exception as e2:
                         st.error(f"❌ Weather retry failed after 5min wait for {d}: {e2}")
                 else:
@@ -186,7 +177,7 @@ def run_backfill(dry_run_only: bool = True, max_days: int = 400, daily_limit: in
             completed += 1
             progress.progress(min(100, int(completed / max(total_tasks,1) * 100)))
     else:
-        st.info("ℹ️ Skipping weather API calls per user selection.")
+        st.info("ℹ️ Skipping NOAA weather collection per user selection.")
         # Still increment progress for weather gaps that were skipped
         completed += len(weather_gaps)
         progress.progress(min(100, int(completed / max(total_tasks,1) * 100)))
@@ -207,7 +198,6 @@ def run_backfill(dry_run_only: bool = True, max_days: int = 400, daily_limit: in
         'failed_wind_dates': failed_wind_dates,
         'failed_weather_dates': failed_weather_dates,
         'api_calls_made': api_calls_made,
-        'daily_limit': daily_limit,
         'skip_weather_api': skip_weather_api,
     }
 
@@ -510,25 +500,21 @@ def main():
     st.markdown("### Data Backfill (July 1 2025 → Today)")
     with st.expander("Backfill Tools", expanded=False):
         st.write("Ensure raw wind & overnight weather coverage from July 1 2025 onward.")
-        st.info("⚠️ **Rate Limiting**: Execute mode uses very conservative limits (2s wind, 15s weather, 5min retry delays) due to Visual Crossing's strict quotas. Expect slow progress.")
+        st.info("ℹ️ **Data Source**: All weather data collection now uses NOAA government stations (Chatfield Dam & Golden 2 SW) for consistent elevation-based analysis.")
+        st.success("🚀 **No Daily Limits**: NOAA CDO API has generous rate limits - can process all missing dates in one execution!")
         
-        col_limit, col_skip, col_dry, col_exec = st.columns([1,1,1,1])
-        with col_limit:
-            daily_limit = st.number_input("Daily API Limit", min_value=3, max_value=20, value=8, help="Max API calls per execution. Visual Crossing has very strict rate limits - start with 8 or fewer.")
+        col_skip, col_dry, col_exec = st.columns([1,1,1])
         with col_skip:
-            skip_weather = st.checkbox("Skip Weather", value=False, help="Skip Visual Crossing API calls (weather data) to avoid rate limits")
+            skip_weather = st.checkbox("Skip Weather", value=False, help="Skip NOAA weather data collection")
         with col_dry:
             dry_run = st.button("🔍 Dry Run Scan", key="backfill_dry_run")
         with col_exec:
             execute = st.button("⚙️ Execute Backfill", key="backfill_execute")
         if dry_run or execute:
-            results = run_backfill(dry_run_only=not execute, daily_limit=daily_limit, skip_weather_api=skip_weather)
+            results = run_backfill(dry_run_only=not execute, skip_weather_api=skip_weather)
             st.json(results)
             if execute:
-                if results.get('api_calls_made', 0) >= daily_limit:
-                    st.warning(f"🚨 Hit daily limit ({daily_limit} API calls). Run again tomorrow or increase limit if needed.")
-                else:
-                    st.success("Backfill execution complete.")
+                st.success("Backfill execution complete.")
                     
                 # Show any failed dates
                 failed_wind = results.get('failed_wind_dates', [])
@@ -624,48 +610,209 @@ def main():
     
     with st.expander("Weather → Wind Correlations from Available Data", expanded=True):
         st.info("🏔️ **Weather Stations**: Using NOAA government stations - Chatfield Dam (Morrison area) & Golden 2 SW (Evergreen area) for elevation-based temperature differentials")
+        st.warning("⚠️ **Geographic Limitation**: Golden 2 SW is north of ideal location. A closer west-side station (Lakewood 1.5 WSW) was identified but not accessible via current API.")
         try:
+            # Use our known data range to avoid undefined variable issues
+            analysis_start_date = '2025-07-01'
+            analysis_end_date = '2025-09-18'
+            
             # Get data for available period
-            overnight_test = analyzer.get_overnight_metrics(start_date, end_date)
+            overnight_test = analyzer.get_overnight_metrics(analysis_start_date, analysis_end_date)
             if not overnight_test.empty:
-                wind_metrics = analyzer.get_morning_wind_metrics(start_date, end_date)
-                overnight_metrics = analyzer.get_overnight_metrics(start_date, end_date)
+                wind_metrics = analyzer.get_morning_wind_metrics(analysis_start_date, analysis_end_date)
+                overnight_metrics = analyzer.get_overnight_metrics(analysis_start_date, analysis_end_date)
                 merged_data = wind_metrics.merge(overnight_metrics, on='date', how='inner')
                 
                 if not merged_data.empty and len(merged_data) >= 3:
-                    # Show correlation summary
-                    good_wind = merged_data[merged_data['strong_minutes'] >= 50]
-                    poor_wind = merged_data[merged_data['strong_minutes'] < 10]
+                    # Filter to only include days with valid temperature differential data
+                    valid_data = merged_data.dropna(subset=['min_temp_differential_c'])
                     
-                    col_good, col_poor = st.columns(2)
+                    if len(valid_data) >= 10:  # Need more data for meaningful correlation across all conditions
+                        # Show correlation summary across all wind conditions
+                        excellent_wind = valid_data[valid_data['strong_minutes'] >= 80]
+                        good_wind = valid_data[valid_data['strong_minutes'] >= 50] 
+                        poor_wind = valid_data[valid_data['strong_minutes'] < 10]
+                        moderate_wind = valid_data[(valid_data['strong_minutes'] >= 10) & (valid_data['strong_minutes'] < 50)]
+                        
+                        # Add clear definitions
+                        st.markdown("#### 🏷️ **Wind Day Categories** (Morning Strong Wind Minutes)")
+                        st.markdown("""
+                        - **Excellent** (80+ minutes): Epic wing foiling conditions - sustained strong winds throughout morning
+                        - **Good** (50+ minutes): Great wing foiling conditions - solid wind window  
+                        - **Moderate** (10-49 minutes): Marginal conditions - short wind windows
+                        - **Poor** (<10 minutes): Unflyable - minimal or no strong wind
+                        """)
+                        
+                        col1, col2, col3, col4 = st.columns(4)
+                        
+                        with col1:
+                            st.metric("Excellent Days", len(excellent_wind), 
+                                    help="80+ strong wind minutes")
+                            if not excellent_wind.empty:
+                                avg_diff = excellent_wind['min_temp_differential_c'].mean()
+                                st.write(f"**Avg Temp Diff:** {avg_diff:.1f}°C")
+                        
+                        with col2:
+                            st.metric("Good Days", len(good_wind), 
+                                    help="50+ strong wind minutes")
+                            if not good_wind.empty:
+                                avg_diff = good_wind['min_temp_differential_c'].mean()
+                                st.write(f"**Avg Temp Diff:** {avg_diff:.1f}°C")
+                        
+                        with col3:
+                            st.metric("Moderate Days", len(moderate_wind),
+                                    help="10-49 strong wind minutes") 
+                            if not moderate_wind.empty:
+                                avg_diff = moderate_wind['min_temp_differential_c'].mean()
+                                st.write(f"**Avg Temp Diff:** {avg_diff:.1f}°C")
+                        
+                        with col4:
+                            st.metric("Poor Days", len(poor_wind),
+                                    help="<10 strong wind minutes") 
+                            if not poor_wind.empty:
+                                avg_diff = poor_wind['min_temp_differential_c'].mean()
+                                st.write(f"**Avg Temp Diff:** {avg_diff:.1f}°C")
+                        
+                        # Data quality info
+                        missing_weather = len(merged_data) - len(valid_data)
+                        if missing_weather > 0:
+                            st.warning(f"⚠️ **Data Quality**: {missing_weather} days excluded due to missing temperature differential data")
+                        
+                        st.info(f"📊 **Full Dataset Correlation**: Analysis based on {len(valid_data)} days with complete weather + wind data across all wind conditions")
                     
-                    with col_good:
-                        st.metric("Good Wind Days", len(good_wind), 
-                                help="Days with 50+ strong minutes")
-                        if not good_wind.empty:
-                            avg_diff = good_wind['min_temp_differential_c'].mean()
-                            avg_cloud = good_wind['cloudcover_avg_pct'].mean()
-                            st.write(f"**Avg Temp Diff:** {avg_diff:.1f}°C")
-                            st.write(f"**Avg Cloud Cover:** {avg_cloud:.0f}%")
+                        # KEY INSIGHTS SECTION - Highlight the surprising findings
+                        st.markdown("#### 🔍 **Key Insights from Temperature Differential Analysis**")
+                        
+                        # Calculate correlation coefficient
+                        correlation_coef = valid_data['min_temp_differential_c'].corr(valid_data['strong_minutes'])
+                        
+                        if correlation_coef > -0.5:  # Weak or positive correlation
+                            st.error(f"""
+                            🚨 **UNEXPECTED RESULT**: Temperature differential correlation is {correlation_coef:.3f}
+                            
+                            **Traditional Katabatic Theory**: Expects STRONG negative correlation (colder mountain air → stronger downslope winds)  
+                            **Your Data Shows**: {'Weak negative' if correlation_coef < 0 else 'Positive'} correlation
+                            
+                            **Possible Explanations**:
+                            - Morrison wind patterns may not be pure katabatic flows
+                            - Other factors (synoptic weather, local heating) may dominate
+                            - Different elevation stations may not capture true mountain-valley differential
+                            - Sample size or seasonal effects
+                            """)
+                        else:
+                            st.success(f"""
+                            ✅ **EXPECTED RESULT**: Strong negative correlation ({correlation_coef:.3f})
+                            
+                            This supports traditional katabatic wind theory - stronger temperature inversions produce stronger downslope winds.
+                            """)
+                        
+                        # Highlight the most surprising finding from the temperature bins
+                        if 'temp_diff_bin' in valid_data.columns:
+                            bin_analysis = valid_data.copy()
+                            bin_analysis['temp_diff_bin'] = pd.cut(bin_analysis['min_temp_differential_c'], 
+                                                                 bins=[-10, -5, -2, 0, 2, 10], 
+                                                                 labels=['Very Cold (-10 to -5°C)', 'Cold (-5 to -2°C)', 'Mild (-2 to 0°C)', 'Warm (0 to 2°C)', 'Hot (2+ °C)'])
+                            
+                            bin_summary = bin_analysis.groupby('temp_diff_bin', observed=True)['strong_minutes'].agg(['mean', 'count']).reset_index()
+                            
+                            if not bin_summary.empty:
+                                best_bin = bin_summary.loc[bin_summary['mean'].idxmax()]
+                                worst_bin = bin_summary.loc[bin_summary['mean'].idxmin()]
+                                
+                                st.info(f"""
+                                🎯 **Best Conditions**: {best_bin['temp_diff_bin']} → {best_bin['mean']:.1f} avg strong minutes ({best_bin['count']} days)  
+                                📉 **Worst Conditions**: {worst_bin['temp_diff_bin']} → {worst_bin['mean']:.1f} avg strong minutes ({worst_bin['count']} days)
+                                """)
                     
-                    with col_poor:
-                        st.metric("Poor Wind Days", len(poor_wind),
-                                help="Days with <10 strong minutes") 
-                        if not poor_wind.empty:
-                            avg_diff = poor_wind['min_temp_differential_c'].mean()
-                            avg_cloud = poor_wind['cloudcover_avg_pct'].mean()
-                            st.write(f"**Avg Temp Diff:** {avg_diff:.1f}°C")
-                            st.write(f"**Avg Cloud Cover:** {avg_cloud:.0f}%")
-                    
-                    # Show top correlations
-                    corr_data = merged_data[['strong_minutes', 'min_temp_differential_c', 'cloudcover_avg_pct', 'pressure_trend_mb']].corr()
-                    wind_corr = corr_data['strong_minutes'].drop('strong_minutes')
-                    
-                    st.write("**Correlations with Strong Minutes:**")
-                    for var, corr in wind_corr.items():
-                        if pd.notna(corr):
-                            direction = "📈" if corr > 0 else "📉"
-                            st.write(f"{direction} {var}: {corr:.3f}")
+                        # Show comprehensive correlations using all valid data
+                        st.markdown("#### 🔬 **All Weather Variable Correlations**")
+                        
+                        # Calculate correlations for different variables
+                        corr_vars = ['strong_minutes', 'min_temp_differential_c']
+                        
+                        # Add other weather variables if available
+                        optional_vars = ['cloudcover_avg_pct', 'pressure_trend_mb', 'morning_avg_wind_mph', 'morning_max_wind_mph']
+                        for var in optional_vars:
+                            if var in valid_data.columns:
+                                corr_vars.append(var)
+                        
+                        if len(corr_vars) >= 3:
+                            corr_data = valid_data[corr_vars].corr()
+                            
+                            # Focus on correlations with strong_minutes
+                            wind_corr = corr_data['strong_minutes'].drop('strong_minutes')
+                            
+                            st.write("**Correlations with Strong Minutes (All Data):**")
+                            for var, corr in wind_corr.items():
+                                if pd.notna(corr):
+                                    direction = "📈" if corr > 0 else "📉"
+                                    strength = "Strong" if abs(corr) > 0.5 else "Moderate" if abs(corr) > 0.3 else "Weak"
+                                    st.write(f"{direction} **{var}**: {corr:.3f} ({strength} correlation)")
+                        
+                        # Temperature differential distribution analysis
+                        st.markdown("#### 📈 **Temperature Differential Distribution**")
+                        
+                        # Binned analysis 
+                        valid_data['temp_diff_bin'] = pd.cut(valid_data['min_temp_differential_c'], 
+                                                           bins=[-10, -5, -2, 0, 2, 10], 
+                                                           labels=['Very Cold (-10 to -5°C)', 'Cold (-5 to -2°C)', 'Mild (-2 to 0°C)', 'Warm (0 to 2°C)', 'Hot (2+ °C)'])
+                        
+                        bin_analysis = valid_data.groupby('temp_diff_bin', observed=True)['strong_minutes'].agg(['mean', 'count']).reset_index()
+                        bin_analysis.columns = ['Temperature Differential Range', 'Avg Strong Minutes', 'Days']
+                        
+                        if not bin_analysis.empty:
+                            st.dataframe(bin_analysis, use_container_width=True, hide_index=True)
+                            
+                            # Find the optimal temperature differential range
+                            best_bin = bin_analysis.loc[bin_analysis['Avg Strong Minutes'].idxmax()]
+                            st.success(f"🎯 **Optimal Conditions**: {best_bin['Temperature Differential Range']} produces {best_bin['Avg Strong Minutes']:.1f} average strong minutes ({best_bin['Days']} days)")
+                        
+                        # Add scatter plot visualization
+                        st.markdown("#### 📈 **Temperature Differential vs Wind Strength**")
+                        
+                        try:
+                            import plotly.express as px
+                            import plotly.graph_objects as go
+                            import numpy as np
+                            
+                            # Create scatter plot
+                            fig = px.scatter(
+                                valid_data, 
+                                x='min_temp_differential_c', 
+                                y='strong_minutes',
+                                title='Temperature Differential vs Strong Wind Minutes',
+                                labels={
+                                    'min_temp_differential_c': 'Temperature Differential (°C)',
+                                    'strong_minutes': 'Strong Wind Minutes'
+                                },
+                                hover_data=['date']
+                            )
+                            
+                            # Add trend line
+                            fig.add_trace(
+                                go.Scatter(
+                                    x=valid_data['min_temp_differential_c'],
+                                    y=np.poly1d(np.polyfit(valid_data['min_temp_differential_c'], valid_data['strong_minutes'], 1))(valid_data['min_temp_differential_c']),
+                                    mode='lines',
+                                    name='Trend Line',
+                                    line=dict(dash='dash', color='red')
+                                )
+                            )
+                            
+                            fig.update_layout(height=400)
+                            st.plotly_chart(fig, use_container_width=True)
+                            
+                            # Calculate and display correlation coefficient
+                            correlation_coef = valid_data['min_temp_differential_c'].corr(valid_data['strong_minutes'])
+                            st.info(f"📊 **Correlation Coefficient**: {correlation_coef:.3f} {'(Strong)' if abs(correlation_coef) > 0.7 else '(Moderate)' if abs(correlation_coef) > 0.5 else '(Weak)'}")
+                            
+                        except ImportError:
+                            st.info("Install plotly for scatter plot visualization")
+                        except Exception as e:
+                            st.warning(f"Visualization error: {e}")
+                    else:
+                        st.warning(f"⚠️ **Insufficient valid data**: Need at least 10 days with both wind and temperature differential data for comprehensive correlation analysis")
+                        st.info(f"Currently have {len(valid_data)} days with complete data out of {len(merged_data)} total days")
                     
                 else:
                     st.info("Insufficient data for correlation analysis (need 3+ days with weather data)")

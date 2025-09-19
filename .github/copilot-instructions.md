@@ -13,12 +13,18 @@ Data Flow: Ecowitt API (`data_collector.py`) → normalized records → SQLite (
 Key Tables (minimal subset): `wind_data` (primary measurements + flags), `wind_sessions`, `katabatic_predictions`, `prediction_verifications`.
 Morning Window: 06:00–08:00 America/Denver; strong event threshold default 15 mph; additional strength tiers computed in analyzer.
 
+**Weather Data Sources**:
+- **Historical Analysis & Backfill**: NOAA government stations only (`noaa_weather_collector.py`) using Chatfield Dam (morrison_area) & Golden 2 SW (evergreen_area) for consistent elevation-based temperature differentials
+- **Predictions Only**: Visual Crossing API (`weather_collector.py`) for forecast data in prediction workflows within `app.py`
+- **Correlation Analysis**: Use only NOAA data to ensure consistent geographic reference points and data quality
+
 ### When Adding Features
 Use existing patterns: 
 - DB: Add new columns via ALTER in `_init_database()` with safe existence checks (`PRAGMA table_info`). Create indexes mirroring naming convention `idx_<table>_<column>`.
 - Analysis: Put new derived trend/stat logic in `WindAnalyzer` unless it's multi-entity (then a focused helper module ending with `_analyzer.py`).
 - Dashboard: Add a discrete render method `_render_<feature>()` and invoke from `_render_main_content()` maintaining section separators (`st.markdown("---")`).
 - Background/auto tasks: Reuse `_check_and_collect_today()` gating logic; avoid duplicate implicit collection triggers.
+- Weather Data: Use NOAA collector (`noaa_weather_collector.py`) for all historical weather analysis; use Visual Crossing (`weather_collector.py`) only for predictions within `app.py`
 
 ### Conventions & Patterns
 - Time Handling: Always convert using helpers in `timezone_utils.py` before classification; never assume UTC offset directly.
