@@ -96,14 +96,15 @@ class AtmosphericStabilityAnalyzer:
             prev_date = (datetime.fromisoformat(date) - timedelta(days=1)).strftime('%Y-%m-%d')
             
             with self._connect() as conn:
-                # Get overnight weather data from both locations
+                # Get overnight weather data from both locations  
+                # Fixed query to properly handle datetime parsing and hour extraction
                 query = """
-                    SELECT location_key, datetime, temp_c, dewpoint_c, humidity, 
+                    SELECT location_key, datetime, temp_c, humidity, 
                            cloudcover, pressure_mb
                     FROM weather_data 
-                    WHERE (DATE(datetime) = ? AND CAST(substr(datetime, 12, 2) AS INTEGER) BETWEEN 23 AND 23)
+                    WHERE (DATE(datetime) = ? AND CAST(substr(datetime, 12, 2) AS INTEGER) = 23)
                        OR (DATE(datetime) = ? AND CAST(substr(datetime, 12, 2) AS INTEGER) BETWEEN 0 AND 6)
-                    ORDER BY datetime
+                    ORDER BY datetime, location_key
                 """
                 df = pd.read_sql_query(query, conn, params=[prev_date, date])
             
@@ -155,15 +156,24 @@ class AtmosphericStabilityAnalyzer:
             return None
     
     def _calculate_dewpoint_depression(self, df: pd.DataFrame) -> Dict[str, float]:
-        """Calculate dewpoint depression (temp - dewpoint)
+        """Calculate dewpoint depression using calculated dewpoint from temp + humidity
         
+        Since dewpoint_c is not available in NOAA data, calculate it from temp and humidity.
         Larger values indicate drier, more stable air
         """
-        df_clean = df.dropna(subset=['temp_c', 'dewpoint_c'])
+        df_clean = df.dropna(subset=['temp_c', 'humidity'])
         if df_clean.empty:
             return {}
         
-        depression = df_clean['temp_c'] - df_clean['dewpoint_c']
+        # Calculate dewpoint from temperature and humidity using Magnus formula
+        # Td = T - ((100 - RH)/5)  (simplified approximation)
+        # More accurate: Magnus-Tetens formula
+        df_clean = df_clean.copy()
+        df_clean['calculated_dewpoint'] = self._calculate_dewpoint_from_humidity(
+            df_clean['temp_c'], df_clean['humidity']
+        )
+        
+        depression = df_clean['temp_c'] - df_clean['calculated_dewpoint']
         
         return {
             'avg': depression.mean(),
@@ -171,6 +181,28 @@ class AtmosphericStabilityAnalyzer:
             'max': depression.max(),
             'std': depression.std()
         }
+    
+    def _calculate_dewpoint_from_humidity(self, temp_c: pd.Series, humidity: pd.Series) -> pd.Series:
+        """Calculate dewpoint from temperature and humidity using Magnus-Tetens formula
+        
+        Args:
+            temp_c: Temperature in Celsius
+            humidity: Relative humidity (0-100)
+            
+        Returns:
+            Dewpoint in Celsius
+        """
+        # Magnus-Tetens formula constants
+        a = 17.27
+        b = 237.7
+        
+        # Calculate intermediate value
+        alpha = ((a * temp_c) / (b + temp_c)) + np.log(humidity / 100.0)
+        
+        # Calculate dewpoint
+        dewpoint = (b * alpha) / (a - alpha)
+        
+        return dewpoint
     
     def _calculate_humidity_gradient(self, df: pd.DataFrame) -> Optional[float]:
         """Calculate humidity gradient between Morrison and Evergreen areas
@@ -303,20 +335,27 @@ class AtmosphericStabilityAnalyzer:
         return weighted_sum / total_weight
     
     def _calculate_moisture_stability_score(self, df: pd.DataFrame) -> Optional[float]:
-        """Calculate moisture-based stability score
+        """Calculate moisture-based stability score using available humidity data
         
-        Considers humidity patterns and dewpoint consistency
+        Considers humidity patterns and calculated dewpoint consistency
         """
         humidity_data = df['humidity'].dropna()
-        dewpoint_data = df['dewpoint_c'].dropna()
+        temp_data = df['temp_c'].dropna()
         
-        if humidity_data.empty or dewpoint_data.empty:
+        if humidity_data.empty or temp_data.empty:
             return None
         
         # Lower humidity variability = more stable
         humidity_stability = max(0, 1.0 - (humidity_data.std() / 50.0))
         
-        # Consistent dewpoint = more stable
+        # Calculate dewpoint for consistency check
+        calculated_dewpoint = self._calculate_dewpoint_from_humidity(temp_data, humidity_data)
+        dewpoint_stability = max(0, 1.0 - (calculated_dewpoint.std() / 10.0))
+        
+        # Combine humidity and dewpoint stability
+        moisture_score = (humidity_stability + dewpoint_stability) / 2.0
+        
+        return moisture_score
         dewpoint_stability = max(0, 1.0 - (dewpoint_data.std() / 10.0))
         
         # Average humidity (lower = more stable for katabatic development)

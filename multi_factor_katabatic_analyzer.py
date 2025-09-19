@@ -25,6 +25,7 @@ from atmospheric_stability_analyzer import AtmosphericStabilityAnalyzer
 from enhanced_pressure_analyzer import EnhancedPressureAnalyzer
 from synoptic_detector import SynopticPatternDetector
 from raw_dashboard_analyzer import RawDataCausationAnalyzer
+from enhanced_temperature_calculator import EnhancedTemperatureDifferentialCalculator
 
 logger = logging.getLogger(__name__)
 
@@ -72,10 +73,11 @@ class MultiFactorKatabacticAnalyzer:
         self.db_path = db_path or DATABASE_CONFIG['path']
         
         # Initialize component analyzers
-        self.stability_analyzer = AtmosphericStabilityAnalyzer(db_path)
-        self.pressure_analyzer = EnhancedPressureAnalyzer(db_path)
+        self.stability_analyzer = AtmosphericStabilityAnalyzer(self.db_path)
+        self.pressure_analyzer = EnhancedPressureAnalyzer(self.db_path)
         self.synoptic_detector = SynopticPatternDetector()
-        self.wind_analyzer = RawDataCausationAnalyzer(db_path)
+        self.wind_analyzer = RawDataCausationAnalyzer(self.db_path)
+        self.enhanced_temp_calculator = EnhancedTemperatureDifferentialCalculator(self.db_path)
     
     def get_comprehensive_analysis(self, start_date: str, end_date: str) -> pd.DataFrame:
         """Get comprehensive multi-factor analysis for date range
@@ -125,10 +127,44 @@ class MultiFactorKatabacticAnalyzer:
         if not pressure_df.empty:
             merged = pd.merge(merged, pressure_df, on='date', how='left')
         
-        # Merge overnight temperature data
+        # Merge overnight temperature data (baseline)
         if not overnight_df.empty:
             temp_subset = overnight_df[['date', 'min_temp_differential_c']].copy()
             merged = pd.merge(merged, temp_subset, on='date', how='left')
+        
+        # Add enhanced temperature metrics
+        try:
+            enhanced_temp_metrics = self.enhanced_temp_calculator.calculate_enhanced_temperature_metrics(start_date, end_date)
+            if not enhanced_temp_metrics.empty:
+                # Convert date column for merging
+                enhanced_temp_metrics['date_str'] = enhanced_temp_metrics['date'].dt.strftime('%Y-%m-%d')
+                
+                # Select key enhanced temperature factors for correlation
+                key_temp_factors = [
+                    'evergreen_overnight_cooling_c',
+                    'mean_elevation_temp_diff_c',
+                    'overnight_elevation_diff_mean',
+                    'elevation_gradient_c_per_1000ft',
+                    'elevation_cooling_differential',
+                    'temperature_inversion_percentage',
+                    'morning_elevation_diff_mean',
+                    'relative_cooling_efficiency'
+                ]
+                
+                # Filter to available factors
+                available_temp_factors = [col for col in key_temp_factors if col in enhanced_temp_metrics.columns]
+                enhanced_temp_subset = enhanced_temp_metrics[['date_str'] + available_temp_factors].copy()
+                
+                # Merge with main dataset
+                merged = pd.merge(merged, enhanced_temp_subset, left_on='date', right_on='date_str', how='left')
+                
+                # Drop the temporary date column
+                if 'date_str' in merged.columns:
+                    merged = merged.drop('date_str', axis=1)
+                
+                logger.info(f"Added {len(available_temp_factors)} enhanced temperature factors to analysis")
+        except Exception as e:
+            logger.warning(f"Could not add enhanced temperature metrics: {e}")
         
         # Add synoptic analysis for each date
         synoptic_data = []
@@ -180,8 +216,18 @@ class MultiFactorKatabacticAnalyzer:
         
         temperature_factors = ['min_temp_differential_c']
         
-        # Wind outcome variables
-        wind_outcomes = ['morning_avg_wind_mph', 'strong_minutes', 'is_excellent_day']
+        # Wind outcome variables - these should NOT be used as predictors!
+        wind_outcomes = ['morning_avg_wind_mph', 'strong_minutes', 'is_good_wind_day']
+        
+        # Define meteorological factors that can actually predict wind (exclude wind outcomes)
+        meteorological_predictors = [
+            'atmospheric_stability_index', 'dewpoint_depression_avg_c', 
+            'overnight_cooling_efficiency', 'radiative_cooling_potential', 'moisture_stability_score',
+            'avg_pressure_gradient_mb', 'gradient_variability', 
+            'overnight_gradient_strengthening', 'morning_gradient_persistence', 'pressure_wave_indicators',
+            'katabatic_potential_score', 'pattern_confidence',
+            'min_temp_differential_c'
+        ]
         
         correlations = {
             'atmospheric_factors': self._compute_factor_group_correlations(
@@ -247,8 +293,8 @@ class MultiFactorKatabacticAnalyzer:
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore")
                         
-                        # For binary outcomes (is_excellent_day), use point-biserial correlation
-                        if outcome == 'is_excellent_day':
+                        # For binary outcomes (is_good_wind_day), use point-biserial correlation
+                        if outcome == 'is_good_wind_day':
                             correlation = self._point_biserial_correlation(
                                 clean_data[factor], clean_data[outcome]
                             )
@@ -345,7 +391,27 @@ class MultiFactorKatabacticAnalyzer:
     def _create_correlation_summary(self, df: pd.DataFrame, outcomes: List[str]) -> Dict:
         """Create summary of top correlations across all factors"""
         
-        all_factors = [col for col in df.columns if col not in ['date'] + outcomes]
+        # Only use meteorological factors as predictors (exclude wind outcomes and derived metrics)
+        meteorological_factors = [
+            'atmospheric_stability_index', 'dewpoint_depression_avg_c', 
+            'overnight_cooling_efficiency', 'radiative_cooling_potential', 'moisture_stability_score',
+            'avg_pressure_gradient_mb', 'gradient_variability', 
+            'overnight_gradient_strengthening', 'morning_gradient_persistence', 'pressure_wave_indicators',
+            'katabatic_potential_score', 'pattern_confidence',
+            'min_temp_differential_c',
+            # Enhanced temperature factors
+            'evergreen_overnight_cooling_c',
+            'mean_elevation_temp_diff_c',
+            'overnight_elevation_diff_mean',
+            'elevation_gradient_c_per_1000ft',
+            'elevation_cooling_differential',
+            'temperature_inversion_percentage',
+            'morning_elevation_diff_mean',
+            'relative_cooling_efficiency'
+        ]
+        
+        # Filter to only factors that exist in the dataframe
+        available_factors = [col for col in meteorological_factors if col in df.columns]
         
         summary = {
             'top_excellent_day_predictors': [],
@@ -361,14 +427,14 @@ class MultiFactorKatabacticAnalyzer:
                 
             correlations = []
             
-            for factor in all_factors:
+            for factor in available_factors:
                 clean_data = df[[factor, outcome]].dropna()
                 
                 if len(clean_data) < 5:  # Need minimum data
                     continue
                 
                 try:
-                    if outcome == 'is_excellent_day':
+                    if outcome == 'is_good_wind_day':
                         corr = self._point_biserial_correlation(clean_data[factor], clean_data[outcome])
                     else:
                         corr = clean_data[factor].corr(clean_data[outcome])
@@ -389,7 +455,7 @@ class MultiFactorKatabacticAnalyzer:
             correlations.sort(key=lambda x: x['abs_correlation'], reverse=True)
             
             # Store top predictors
-            if outcome == 'is_excellent_day':
+            if outcome == 'is_good_wind_day':
                 summary['top_excellent_day_predictors'] = correlations[:5]
             elif outcome == 'morning_avg_wind_mph':
                 summary['top_wind_speed_predictors'] = correlations[:5]
@@ -399,11 +465,11 @@ class MultiFactorKatabacticAnalyzer:
         # Data summary
         summary['data_summary'] = {
             'total_days': len(df),
-            'excellent_days': df['is_excellent_day'].sum() if 'is_excellent_day' in df.columns else 0,
+            'excellent_days': df['is_good_wind_day'].sum() if 'is_good_wind_day' in df.columns else 0,
             'date_range': f"{df['date'].min()} to {df['date'].max()}" if 'date' in df.columns else 'N/A',
             'factor_coverage': {
                 factor: f"{(df[factor].notna().sum() / len(df)) * 100:.1f}%" 
-                for factor in all_factors[:10]  # Top 10 factors
+                for factor in available_factors[:10]  # Top 10 meteorological factors
                 if factor in df.columns
             }
         }

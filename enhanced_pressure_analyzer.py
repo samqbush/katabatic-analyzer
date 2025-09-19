@@ -163,53 +163,63 @@ class EnhancedPressureAnalyzer:
             return None
     
     def _calculate_pressure_gradients(self, df: pd.DataFrame) -> Dict[str, float]:
-        """Calculate pressure gradients between Morrison and Evergreen
+        """Calculate pressure gradients between Morrison and Evergreen using available data
         
+        If both stations available: calculate spatial gradient
+        If only one station: use temporal pressure changes as proxy
         Positive gradient = higher pressure at lower elevation (supports katabatic flow)
         """
-        morrison_data = df[df['location_key'] == 'morrison_area'].copy()
-        evergreen_data = df[df['location_key'] == 'evergreen_area'].copy()
+        morrison_data = df[df['location_key'] == 'morrison_area']['pressure_mb'].dropna()
+        evergreen_data = df[df['location_key'] == 'evergreen_area']['pressure_mb'].dropna()
         
-        if morrison_data.empty or evergreen_data.empty:
+        if morrison_data.empty and evergreen_data.empty:
             return {}
         
-        # Align timestamps for gradient calculation
-        morrison_data = morrison_data.set_index('dt')['pressure_mb']
-        evergreen_data = evergreen_data.set_index('dt')['pressure_mb']
+        # Case 1: Both stations have data - calculate spatial gradient
+        if not morrison_data.empty and not evergreen_data.empty:
+            morrison_avg = morrison_data.mean()
+            evergreen_avg = evergreen_data.mean()
+            
+            # Calculate pressure gradient
+            pressure_diff = morrison_avg - evergreen_avg
+            gradient_mb_per_1000ft = (pressure_diff / self.elevation_diff_ft) * 1000
+            
+            # Calculate combined variability
+            morrison_variability = morrison_data.std() if len(morrison_data) > 1 else 0
+            evergreen_variability = evergreen_data.std() if len(evergreen_data) > 1 else 0
+            combined_variability = (morrison_variability + evergreen_variability) / 2
+            
+            return {
+                'avg_gradient': gradient_mb_per_1000ft,
+                'min_gradient': gradient_mb_per_1000ft,
+                'max_gradient': gradient_mb_per_1000ft,
+                'variability': combined_variability,
+                'positive_gradient_pct': 100.0 if gradient_mb_per_1000ft > 0 else 0.0,
+                'strong_gradient_pct': 100.0 if abs(gradient_mb_per_1000ft) > 0.5 else 0.0
+            }
         
-        # Find common timestamps (within 30 minutes)
-        common_times = []
-        gradients = []
+        # Case 2: Only one station - use temporal analysis as proxy
+        single_station_data = morrison_data if not morrison_data.empty else evergreen_data
+        location_name = 'morrison' if not morrison_data.empty else 'evergreen'
         
-        for time in morrison_data.index:
-            # Find closest evergreen measurement within 30 minutes
-            time_diff = abs(evergreen_data.index - time)
-            if time_diff.min() <= pd.Timedelta(minutes=30):
-                closest_evergreen_time = evergreen_data.index[time_diff.argmin()]
-                
-                morrison_pressure = morrison_data[time]
-                evergreen_pressure = evergreen_data[closest_evergreen_time]
-                
-                # Gradient: pressure difference per unit elevation
-                # Positive = Morrison higher pressure (good for katabatic flow)
-                pressure_diff = morrison_pressure - evergreen_pressure
-                gradient_mb_per_1000ft = (pressure_diff / self.elevation_diff_ft) * 1000
-                
-                gradients.append(gradient_mb_per_1000ft)
-                common_times.append(time)
+        if len(single_station_data) < 2:
+            return {'avg_gradient': 0.0, 'variability': 0.0}
         
-        if not gradients:
-            return {}
+        # Calculate pressure change over time as proxy for gradient strength
+        pressure_change = single_station_data.max() - single_station_data.min()
+        pressure_trend = single_station_data.iloc[-1] - single_station_data.iloc[0] if len(single_station_data) > 1 else 0
         
-        gradients = np.array(gradients)
+        # Convert to gradient-like metric (pressure change per 1000ft equivalent)
+        # Use temporal change as proxy for spatial gradient potential
+        proxy_gradient = pressure_change / 2.0  # Scale down temporal to spatial equivalent
         
         return {
-            'avg_gradient': gradients.mean(),
-            'min_gradient': gradients.min(),
-            'max_gradient': gradients.max(),
-            'variability': gradients.std(),
-            'positive_gradient_pct': (gradients > 0).mean() * 100,
-            'strong_gradient_pct': (abs(gradients) > 0.5).mean() * 100
+            'avg_gradient': proxy_gradient,
+            'min_gradient': proxy_gradient - single_station_data.std(),
+            'max_gradient': proxy_gradient + single_station_data.std(),
+            'variability': single_station_data.std(),
+            'positive_gradient_pct': 50.0,  # Neutral when only one station
+            'strong_gradient_pct': 100.0 if pressure_change > 1.0 else 0.0
         }
     
     def _calculate_pressure_tendencies(self, df: pd.DataFrame) -> Dict[str, float]:

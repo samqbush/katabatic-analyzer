@@ -10,9 +10,10 @@ from datetime import datetime, timedelta
 import logging
 import os
 import sqlite3
+from typing import Dict, List, Optional
 
 # Import our modules
-from config import validate_config, DISPLAY_CONFIG, ANALYSIS_CONFIG
+from config import validate_config, DISPLAY_CONFIG, ANALYSIS_CONFIG, DATABASE_CONFIG
 from database import WindDatabase
 from data_collector import EcowittCollector
 from analyzer import WindAnalyzer
@@ -1190,56 +1191,73 @@ class WindAnalyzerDashboard:
                     else:
                         st.markdown(f"📝 **{title}:** {message}")
             
-            # Katabatic Prediction for Verification
+            # Enhanced Katabatic Prediction System (Version 2.0)
             prediction = weather_summary.get('katabatic_prediction', {})
             if prediction:
-                st.markdown("### 🔮 Katabatic Wind Prediction")
+                st.markdown("### 🔮 Enhanced Katabatic Wind Prediction")
                 
-                # Get enhanced analysis for integrated display
+                # Try to get enhanced prediction
                 try:
-                    from weather_analysis_summary import WeatherAnalysisSummary
-                    analyzer = WeatherAnalysisSummary()
-                    enhanced_analysis = analyzer.get_enhanced_katabatic_analysis()
-                    enhanced_available = 'error' not in enhanced_analysis
-                except:
+                    enhanced_prediction = self._get_enhanced_prediction()
+                    enhanced_available = enhanced_prediction.get('prediction_version', '').startswith('2.0')
+                except Exception as e:
+                    logger.warning(f"Enhanced prediction failed: {e}")
                     enhanced_available = False
-                    enhanced_analysis = {}
+                    enhanced_prediction = prediction
                 
-                # Main prediction summary with enhanced integration
+                # Main prediction display with enhanced system
                 pred_col1, pred_col2 = st.columns([2, 1])
                 
                 with pred_col1:
-                    confidence = prediction.get('confidence', 'Unknown')
-                    prediction_text = prediction.get('prediction', 'No prediction')
-                    score = prediction.get('katabatic_score', 0)
-                    percentage = prediction.get('percentage', 0)
-                    
-                    # If enhanced analysis is available, use it to override the display
                     if enhanced_available:
-                        overall = enhanced_analysis.get('overall_assessment', {})
-                        enhanced_confidence = overall.get('overall_confidence', 'unknown')
-                        recommendation = overall.get('session_recommendation', 'unknown')
-                        success_prob = overall.get('success_probability', 0)
+                        # Enhanced prediction display
+                        confidence = enhanced_prediction.get('confidence_level', 'Unknown')
+                        prediction_text = enhanced_prediction.get('prediction_text', 'No prediction')
+                        probability = enhanced_prediction.get('probability_percentage', 0)
+                        category = enhanced_prediction.get('category', 'unknown')
+                        primary_driver = enhanced_prediction.get('primary_driver', 'Unknown')
                         
-                        # Show enhanced assessment instead of basic prediction
-                        if recommendation == 'not_recommended':
-                            st.error(f"**🚫 ENHANCED ANALYSIS: NOT RECOMMENDED** ({success_prob:.0f}% success probability)")
-                            st.markdown(f"### ❌ {prediction_text} - **But enhanced analysis shows high failure risk**")
-                        elif recommendation == 'high_risk_session':
-                            st.warning(f"**⚠️ ENHANCED ANALYSIS: HIGH RISK** ({success_prob:.0f}% success probability)")
-                            st.markdown(f"### ⚠️ {prediction_text} - **Proceed with extreme caution**")
-                        elif recommendation == 'proceed_with_caution':
-                            st.warning(f"**🟡 ENHANCED ANALYSIS: PROCEED WITH CAUTION** ({success_prob:.0f}% success probability)")
-                            st.markdown(f"### 🟡 {prediction_text} - **Monitor closely for changes**")
-                        else:
-                            st.success(f"**✅ ENHANCED ANALYSIS: RECOMMENDED** ({success_prob:.0f}% success probability)")
+                        # Display based on enhanced category
+                        if category == 'excellent':
+                            st.success(f"**🔥 {confidence} CONFIDENCE** ({probability}% probability)")
                             st.markdown(f"### 🌪️ {prediction_text}")
+                        elif category == 'good':
+                            st.success(f"**✅ {confidence} CONFIDENCE** ({probability}% probability)")
+                            st.markdown(f"### 💨 {prediction_text}")
+                        elif category == 'moderate':
+                            st.warning(f"**🟡 {confidence} CONFIDENCE** ({probability}% probability)")
+                            st.markdown(f"### 🟡 {prediction_text}")
+                        elif category == 'weak':
+                            st.info(f"**� {confidence} CONFIDENCE** ({probability}% probability)")
+                            st.markdown(f"### � {prediction_text}")
+                        else:
+                            st.error(f"**❌ {confidence} CONFIDENCE** ({probability}% probability)")
+                            st.markdown(f"### ❌ {prediction_text}")
                         
-                        # Show the adjustment explanation
-                        st.info(f"🔄 **Base score {score}/10 ({percentage}%) adjusted to {success_prob:.0f}% after enhanced analysis**")
+                        # Show enhanced insights
+                        st.info(f"🎯 **Primary Driver:** {primary_driver}")
                         
+                        # Data completeness indicator
+                        data_completeness = enhanced_prediction.get('data_completeness', 0)
+                        factors_available = enhanced_prediction.get('factors_available', 0)
+                        total_factors = enhanced_prediction.get('factors_analyzed', 0)
+                        
+                        if data_completeness >= 80:
+                            st.success(f"� **Data Quality:** Excellent ({data_completeness}% - {factors_available}/{total_factors} factors)")
+                        elif data_completeness >= 60:
+                            st.warning(f"📊 **Data Quality:** Good ({data_completeness}% - {factors_available}/{total_factors} factors)")
+                        else:
+                            st.error(f"📊 **Data Quality:** Limited ({data_completeness}% - {factors_available}/{total_factors} factors)")
+                    
                     else:
-                        # Fallback to original display if enhanced analysis fails
+                        # Fallback to legacy prediction
+                        confidence = prediction.get('confidence', 'Unknown')
+                        prediction_text = prediction.get('prediction', 'No prediction')
+                        score = prediction.get('katabatic_score', 0)
+                        percentage = prediction.get('percentage', 0)
+                        
+                        st.warning("⚠️ **Using Legacy Prediction System**")
+                        
                         if confidence == 'HIGH':
                             st.success(f"**🔥 {confidence} CONFIDENCE** ({score}/10 = {percentage}%)")
                             st.markdown(f"### 🌪️ {prediction_text}")
@@ -1251,13 +1269,94 @@ class WindAnalyzerDashboard:
                             st.markdown(f"### 🔍 {prediction_text}")
                 
                 with pred_col2:
-                    current_wind_dir = prediction.get('current_wind_direction', 0)
-                    is_katabatic_dir = prediction.get('is_katabatic_direction', False)
-                    st.metric("Current Wind Direction", f"{current_wind_dir:.0f}°")
-                    if is_katabatic_dir:
-                        st.success("✅ Katabatic Direction")
+                    if enhanced_available:
+                        # Enhanced prediction metrics
+                        prediction_score = enhanced_prediction.get('prediction_score', 0)
+                        st.metric("Prediction Score", f"{prediction_score:.3f}")
+                        
+                        expected_timing = enhanced_prediction.get('expected_peak_timing', 'Unknown')
+                        st.metric("Expected Peak", expected_timing)
+                        
+                        # Model version indicator
+                        model_version = enhanced_prediction.get('model_version', 'unknown')
+                        st.caption(f"Model: {model_version}")
+                    
                     else:
-                        st.warning("❌ Not Katabatic Direction")
+                        # Legacy metrics
+                        current_wind_dir = prediction.get('current_wind_direction', 0)
+                        is_katabatic_dir = prediction.get('is_katabatic_direction', False)
+                        st.metric("Current Wind Direction", f"{current_wind_dir:.0f}°")
+                        if is_katabatic_dir:
+                            st.success("✅ Katabatic Direction")
+                        else:
+                            st.warning("❌ Not Katabatic Direction")
+                
+                # Enhanced prediction details
+                if enhanced_available and enhanced_prediction.get('key_factors'):
+                    st.markdown("#### 🔍 Key Prediction Factors")
+                    
+                    # Show top 3 factors in columns
+                    key_factors = enhanced_prediction['key_factors'][:3]
+                    if len(key_factors) >= 3:
+                        fact_col1, fact_col2, fact_col3 = st.columns(3)
+                        
+                        with fact_col1:
+                            st.metric("🥇 Top Factor", key_factors[0] if key_factors else "N/A")
+                        
+                        with fact_col2:
+                            st.metric("🥈 Second Factor", key_factors[1] if len(key_factors) > 1 else "N/A")
+                        
+                        with fact_col3:
+                            st.metric("🥉 Third Factor", key_factors[2] if len(key_factors) > 2 else "N/A")
+                    
+                    # Detailed factor breakdown (collapsible)
+                    with st.expander("📊 Detailed Factor Analysis"):
+                        factor_breakdown = enhanced_prediction.get('factor_breakdown', {})
+                        
+                        if factor_breakdown:
+                            factor_df = pd.DataFrame([
+                                {
+                                    'Factor': factor.replace('_', ' ').title(),
+                                    'Value': f"{data['value']:.3f}",
+                                    'Contribution': f"{data['contribution_percentage']:.1f}%",
+                                    'Weight': f"{data['weight']:.3f}"
+                                }
+                                for factor, data in factor_breakdown.items()
+                            ])
+                            
+                            st.dataframe(
+                                factor_df,
+                                use_container_width=True,
+                                hide_index=True
+                            )
+                        else:
+                            st.info("No detailed factor breakdown available")
+                
+                # Prediction comparison (enhanced vs legacy)
+                if enhanced_available:
+                    legacy_score = prediction.get('katabatic_score', 0)
+                    enhanced_score = int(enhanced_prediction.get('prediction_score', 0) * 10)
+                    
+                    if abs(enhanced_score - legacy_score) >= 2:
+                        with st.expander("⚖️ Enhanced vs Legacy Comparison"):
+                            comp_col1, comp_col2, comp_col3 = st.columns(3)
+                            
+                            with comp_col1:
+                                st.metric("Legacy Score", f"{legacy_score}/10")
+                            
+                            with comp_col2:
+                                st.metric("Enhanced Score", f"{enhanced_score}/10")
+                            
+                            with comp_col3:
+                                difference = enhanced_score - legacy_score
+                                st.metric("Improvement", f"{difference:+d}")
+                            
+                            if difference > 0:
+                                st.success(f"✅ Enhanced model predicts {difference} points higher confidence")
+                            elif difference < 0:
+                                st.warning(f"⚠️ Enhanced model predicts {abs(difference)} points lower confidence")
+                            else:
+                                st.info("📊 Enhanced and legacy models agree")
                 
                 # Enhanced Analysis Details in expandable section
                 if enhanced_available:
@@ -2773,6 +2872,222 @@ class WindAnalyzerDashboard:
                 
         except Exception as e:
             st.warning(f"⚠️ Morning monitoring temporarily unavailable: {str(e)}")
+
+    def _get_enhanced_prediction(self) -> Dict:
+        """Get enhanced prediction using multi-factor analysis"""
+        
+        try:
+            from multi_factor_katabatic_analyzer import MultiFactorKatabacticAnalyzer
+            from enhanced_temperature_calculator import EnhancedTemperatureDifferentialCalculator
+            
+            # Initialize enhanced analyzers
+            multi_analyzer = MultiFactorKatabacticAnalyzer()
+            temp_calculator = EnhancedTemperatureDifferentialCalculator()
+            
+            # Get comprehensive analysis for recent period
+            end_date = (datetime.now() - timedelta(days=1)).strftime('%Y-%m-%d')
+            start_date = (datetime.now() - timedelta(days=30)).strftime('%Y-%m-%d')
+            
+            comprehensive_data = multi_analyzer.get_comprehensive_analysis(start_date, end_date)
+            
+            if comprehensive_data.empty:
+                return self._generate_fallback_enhanced_prediction("No historical data available")
+            
+            # Get correlations to understand current model performance
+            correlations = multi_analyzer.compute_factor_correlations(comprehensive_data)
+            
+            if 'summary' not in correlations or not correlations['summary'].get('top_excellent_day_predictors'):
+                return self._generate_fallback_enhanced_prediction("No correlation analysis available")
+            
+            # Get top predictors
+            top_predictors = correlations['summary']['top_excellent_day_predictors'][:5]
+            
+            # Calculate prediction score based on current conditions
+            current_conditions = self._get_current_atmospheric_conditions()
+            prediction_score = self._calculate_enhanced_score(top_predictors, current_conditions)
+            
+            # Format enhanced prediction
+            return self._format_enhanced_prediction_result(prediction_score, top_predictors, current_conditions)
+            
+        except Exception as e:
+            logger.error(f"Enhanced prediction error: {e}")
+            return self._generate_fallback_enhanced_prediction(f"Error: {e}")
+    
+    def _get_current_atmospheric_conditions(self) -> Dict:
+        """Get current atmospheric conditions for enhanced prediction"""
+        
+        conditions = {}
+        
+        try:
+            # Get recent temperature metrics
+            from enhanced_temperature_calculator import EnhancedTemperatureDifferentialCalculator
+            
+            temp_calculator = EnhancedTemperatureDifferentialCalculator()
+            yesterday = (datetime.now() - timedelta(days=1)).strftime('%Y-%m-%d')
+            today = datetime.now().strftime('%Y-%m-%d')
+            
+            enhanced_metrics = temp_calculator.calculate_enhanced_temperature_metrics(yesterday, today)
+            
+            if not enhanced_metrics.empty:
+                latest = enhanced_metrics.iloc[-1]
+                conditions.update({
+                    'evergreen_overnight_cooling_c': latest.get('evergreen_overnight_cooling_c', 0),
+                    'mean_elevation_temp_diff_c': latest.get('mean_elevation_temp_diff_c', 0),
+                    'overnight_elevation_diff_mean': latest.get('overnight_elevation_diff_mean', 0),
+                    'elevation_gradient_c_per_1000ft': latest.get('elevation_gradient_c_per_1000ft', 0),
+                    'temperature_inversion_percentage': latest.get('temperature_inversion_percentage', 0)
+                })
+            
+            # Add atmospheric stability indicators
+            with sqlite3.connect(DATABASE_CONFIG['path']) as conn:
+                query = '''
+                    SELECT AVG(humidity) as avg_humidity, 
+                           MAX(temp_c) - MIN(temp_c) as temp_range
+                    FROM weather_data
+                    WHERE datetime >= datetime('now', '-6 hours')
+                    AND temp_c IS NOT NULL
+                '''
+                
+                result = pd.read_sql_query(query, conn)
+                
+                if not result.empty:
+                    humidity = result.iloc[0]['avg_humidity']
+                    temp_range = result.iloc[0]['temp_range']
+                    
+                    if humidity is not None:
+                        conditions['moisture_stability_score'] = 100 - humidity
+                    
+                    if temp_range is not None:
+                        conditions['overnight_cooling_efficiency'] = min(temp_range / 10.0, 1.0)
+            
+            return conditions
+            
+        except Exception as e:
+            logger.warning(f"Error getting current conditions: {e}")
+            return {}
+    
+    def _calculate_enhanced_score(self, top_predictors: List[Dict], conditions: Dict) -> float:
+        """Calculate enhanced prediction score"""
+        
+        total_score = 0.0
+        total_weight = 0.0
+        
+        # Weight factors by their correlation strength
+        for predictor in top_predictors:
+            factor_name = predictor['factor']
+            correlation = abs(predictor['correlation'])
+            
+            if factor_name in conditions:
+                factor_value = conditions[factor_name]
+                
+                # Normalize factor value (simple approach)
+                if factor_name == 'evergreen_overnight_cooling_c':
+                    normalized = min(factor_value / 15.0, 1.0)  # 15°C = excellent cooling
+                elif factor_name == 'mean_elevation_temp_diff_c':
+                    normalized = min(factor_value / 8.0, 1.0)   # 8°C = strong differential
+                elif factor_name == 'moisture_stability_score':
+                    normalized = min(factor_value / 100.0, 1.0) # 100 = very dry
+                else:
+                    normalized = min(factor_value / 10.0, 1.0)  # Generic normalization
+                
+                weighted_contribution = normalized * correlation
+                total_score += weighted_contribution
+                total_weight += correlation
+        
+        # Calculate final score
+        if total_weight > 0:
+            final_score = total_score / total_weight
+        else:
+            final_score = 0.0
+        
+        return min(max(final_score, 0.0), 1.0)  # Clamp to 0-1
+    
+    def _format_enhanced_prediction_result(self, score: float, predictors: List[Dict], conditions: Dict) -> Dict:
+        """Format enhanced prediction result"""
+        
+        target_date = (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d')
+        
+        # Determine category and confidence
+        if score >= 0.8:
+            category = 'excellent'
+            confidence_level = 'VERY HIGH'
+            prediction_text = 'Excellent katabatic wind conditions expected'
+            probability = min(90, int(score * 100))
+        elif score >= 0.65:
+            category = 'good'
+            confidence_level = 'HIGH'
+            prediction_text = 'Good katabatic wind conditions expected'
+            probability = min(75, int(score * 100))
+        elif score >= 0.45:
+            category = 'moderate'
+            confidence_level = 'MODERATE'
+            prediction_text = 'Moderate katabatic potential'
+            probability = min(60, int(score * 100))
+        elif score >= 0.25:
+            category = 'weak'
+            confidence_level = 'LOW'
+            prediction_text = 'Weak katabatic potential'
+            probability = min(40, int(score * 100))
+        else:
+            category = 'poor'
+            confidence_level = 'VERY LOW'
+            prediction_text = 'Poor katabatic conditions'
+            probability = max(10, int(score * 100))
+        
+        # Get top factors
+        available_factors = []
+        for predictor in predictors[:3]:
+            factor_name = predictor['factor']
+            if factor_name in conditions:
+                factor_display = factor_name.replace('_', ' ').title()
+                factor_value = conditions[factor_name]
+                available_factors.append(f"{factor_display}: {factor_value:.2f}")
+        
+        return {
+            'prediction_version': '2.0_enhanced',
+            'target_date': target_date,
+            'category': category,
+            'confidence_level': confidence_level,
+            'prediction_text': prediction_text,
+            'probability_percentage': probability,
+            'prediction_score': score,
+            'primary_driver': predictors[0]['factor'].replace('_', ' ').title() if predictors else 'Unknown',
+            'key_factors': available_factors,
+            'model_version': 'enhanced_atmospheric_v2',
+            'factors_analyzed': len(predictors),
+            'factors_available': len(available_factors),
+            'data_completeness': (len(available_factors) / len(predictors) * 100) if predictors else 0,
+            'expected_peak_timing': '2:00 AM - 4:00 AM' if score >= 0.6 else 'Variable',
+            # Legacy compatibility
+            'katabatic_score': int(score * 10),
+            'confidence': confidence_level,
+            'prediction': prediction_text
+        }
+    
+    def _generate_fallback_enhanced_prediction(self, reason: str) -> Dict:
+        """Generate fallback enhanced prediction"""
+        
+        return {
+            'prediction_version': '2.0_enhanced_fallback',
+            'target_date': (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d'),
+            'category': 'unknown',
+            'confidence_level': 'VERY LOW',
+            'prediction_text': 'Enhanced prediction unavailable',
+            'probability_percentage': 0,
+            'prediction_score': 0.0,
+            'primary_driver': 'Data Unavailable',
+            'key_factors': [],
+            'model_version': 'enhanced_atmospheric_v2_fallback',
+            'factors_analyzed': 0,
+            'factors_available': 0,
+            'data_completeness': 0,
+            'expected_peak_timing': 'Unknown',
+            'error_reason': reason,
+            # Legacy compatibility
+            'katabatic_score': 0,
+            'confidence': 'VERY LOW',
+            'prediction': 'Prediction unavailable'
+        }
 
     # ...existing code...
 def main():

@@ -1054,7 +1054,7 @@ def _render_enhanced_atmospheric_analysis(daily: pd.DataFrame, start_date: str, 
                     st.write(f"{i}. {strength_emoji} **{factor_name.replace('_', ' ').title()}**: {direction} r={correlation:.3f} ({strength.lower()}, {coverage:.0f}% data)")
                 
                 # Create prediction model if we have good correlations
-                if len(top_predictors) >= 2 and abs(top_predictors[0]['correlation']) > 0.2:
+                if len(top_predictors) >= 2 and abs(top_predictors[0]['correlation']) > 0.15:
                     st.markdown("#### 🎯 Prediction Model")
                     
                     with st.spinner("Creating prediction model..."):
