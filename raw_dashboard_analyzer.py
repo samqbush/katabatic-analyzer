@@ -1,7 +1,7 @@
 """Raw Data & Causation Analyzer
 
 Provides day-level aggregation joining morning Ecowitt wind data with prior-night
-Visual Crossing weather metrics to explore causal drivers of good wind days.
+NOAA weather station metrics to explore causal drivers of good wind days.
 
 Traceability: All derived metrics are computed from raw rows in existing tables:
  - wind_data (5-min) -> morning_* metrics, strong_minutes, strong_event_count
@@ -295,7 +295,7 @@ class RawDataCausationAnalyzer:
                 peak_hour = None
 
             # Cloud cover average (Morrison preferred else first available)
-            morrison_rows = window_rows[window_rows['location_key'] == 'morrison']
+            morrison_rows = window_rows[window_rows['location_key'] == (morrison_col or 'morrison')]
             cloudcover_avg = float(morrison_rows['cloudcover'].mean()) if not morrison_rows['cloudcover'].dropna().empty else None
 
             # Pressure trend (Morrison) 23:00 prev to latest <=06:00 target

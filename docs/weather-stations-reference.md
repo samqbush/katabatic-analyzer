@@ -51,11 +51,13 @@ Get your free NOAA CDO token at: https://www.ncdc.noaa.gov/cdo-web/token
 
 ### NOAA Station History
 
-#### Previous NOAA Stations (Replaced Sept 2025)
+#### Previous NOAA Stations (Removed September 2025)
 | Station | ID | Elevation | Status | Replacement Reason |
 |---------|----|-----------|---------| -------------------|
-| Chatfield Dam CO US | USC00051294 | 5,500 ft | ❌ Replaced | Lower elevation, further from wind monitor |
-| Golden 2 SW CO US | USC00052759 | 6,200 ft | ❌ Replaced | Too far north of wind corridor |
+| Chatfield Dam CO US | USC00051294 | 5,500 ft | ❌ Removed | Lower elevation, further from wind monitor |
+| Golden 2 SW CO US | USC00052759 | 6,200 ft | ❌ Removed | Too far north of wind corridor |
+
+**Note**: Old weather data from these stations was removed from the database on September 19, 2025 to ensure analysis uses only the optimally-positioned new stations.
 
 ## 🗺️ Geographic Analysis
 
@@ -79,16 +81,16 @@ Get your free NOAA CDO token at: https://www.ncdc.noaa.gov/cdo-web/token
 ## 📊 Data Quality Summary
 
 ### Temperature Differential Analysis
-- **Current Formula**: Golden 2 SW - Chatfield Dam
-- **Correlation Found**: +0.381 (unexpected positive correlation)
-- **Data Period**: July 2025 - September 2025 
-- **Valid Days**: 54 days with complete weather + wind data
+- **Current Formula**: Evergreen CO US - Wheat Ridge 2 CO US  
+- **Correlation**: TBD (analysis updated to use new stations)
+- **Data Period**: September 2025 onwards (new stations active)
+- **Valid Days**: Analysis ongoing with new station configuration
 
 ### Geographic Impact on Correlation
-The positive correlation may be influenced by:
-1. **Station Misalignment**: Golden too far north of wind corridor
-2. **Mixed Weather Patterns**: Capturing I-70 corridor vs. local foothills
-3. **Elevation Mismatch**: Not representing true mountain-valley differential
+The new station configuration provides better alignment:
+1. **Station Alignment**: Both stations appropriately positioned for katabatic analysis
+2. **Wind Corridor**: Evergreen station captures higher elevation temperatures
+3. **Elevation Match**: Better represents true mountain-valley differential
 
 ## 🎯 Future Improvements
 
