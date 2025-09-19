@@ -36,6 +36,9 @@ class DayWindMetrics:
     morning_max_wind_mph: Optional[float]
     strong_event_count: int
     strong_minutes: int
+    strong_minutes_6_8am: int  # Strong minutes in core katabatic window (6-8am)
+    strong_minutes_8_9am: int  # Strong minutes in extended window (8-9am)
+    strong_minutes_after_9am: int  # Strong minutes after 9am
     session_count: int
     best_session_quality: Optional[str]
     total_session_minutes: int
@@ -70,7 +73,8 @@ class RawDataCausationAnalyzer:
         Returns DataFrame with columns defined in DayWindMetrics + slot_count.
         """
         query = """
-            SELECT date, datetime_local, wind_speed, is_strong_wind_event
+            SELECT date, datetime_local, wind_speed, is_strong_wind_event,
+                   strftime('%H', datetime_local) as hour
             FROM wind_data
             WHERE date BETWEEN ? AND ? AND is_morning_hours = 1
             ORDER BY datetime_local
@@ -87,6 +91,12 @@ class RawDataCausationAnalyzer:
             slot_count = len(g)
             strong_events = g['is_strong_wind_event'].sum()
             strong_minutes = int(strong_events * 5)
+            
+            # Calculate time-based breakdown of strong wind events
+            strong_6_8am = g[g['hour'].isin(['06', '07'])]['is_strong_wind_event'].sum() * 5
+            strong_8_9am = g[g['hour'] == '08']['is_strong_wind_event'].sum() * 5
+            strong_after_9am = g[g['hour'].astype(int) >= 9]['is_strong_wind_event'].sum() * 5
+            
             if speeds.empty:
                 avg_speed = None
                 max_speed = None
@@ -123,6 +133,9 @@ class RawDataCausationAnalyzer:
                 'morning_max_wind_mph': max_speed,
                 'strong_event_count': int(strong_events),
                 'strong_minutes': strong_minutes,
+                'strong_minutes_6_8am': int(strong_6_8am),
+                'strong_minutes_8_9am': int(strong_8_9am),
+                'strong_minutes_after_9am': int(strong_after_9am),
                 'session_count': session_count,
                 'best_session_quality': best_quality,
                 'total_session_minutes': total_session_minutes,

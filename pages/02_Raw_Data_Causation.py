@@ -243,13 +243,16 @@ def _render_summary_table(daily: pd.DataFrame):
     # Add explanatory info
     with st.expander("📊 Column Definitions", expanded=False):
         st.markdown(f"""
-        **Strong Minutes**: Number of 5-minute periods during morning hours (6-8 AM) with wind ≥{ANALYSIS_CONFIG['wind_threshold_mph']} mph  
+        **Strong Minutes**: Total number of 5-minute periods during morning hours with wind ≥{ANALYSIS_CONFIG['wind_threshold_mph']} mph  
+        **Strong Minutes 6-8am**: Strong wind minutes in core katabatic window (6:00-8:00 AM) - used by dashboard  
+        **Strong Minutes 8-9am**: Strong wind minutes in extended morning window (8:00-9:00 AM)  
+        **Strong Minutes After 9am**: Strong wind minutes occurring after 9:00 AM  
         **Best Session Quality**: Highest quality of detected wind sessions (epic > excellent > good > marginal)  
         **Session Count**: Number of sustained wind sessions (≥15 min duration with consistent wind ≥15 mph avg)  
         **Min Temp Differential**: Minimum overnight temperature difference (Evergreen - Morrison) indicating inversion strength  
         **Category**: Wind day classification based on sustained wind patterns and session quality  
         
-        *Note: Session quality is auto-detected for days with 50+ strong minutes if not previously analyzed.*
+        *Note: Dashboard "Excellent Days" uses 6-8am window (60+ min threshold), while total strong_minutes includes extended morning hours.*
         """)
     
     st.dataframe(display, use_container_width=True, hide_index=True)
