@@ -6,15 +6,21 @@ Weather correlation focuses on NOAA data and excellent day prediction.
 """
 import streamlit as st
 import pandas as pd
+import numpy as np
 import sqlite3
 import plotly.graph_objects as go
 import logging
+import warnings
 from datetime import datetime, timedelta
 from typing import Dict, List
+
+# Suppress numpy runtime warnings for correlation calculations with sparse data
+warnings.filterwarnings('ignore', category=RuntimeWarning, module='numpy')
 
 from raw_dashboard_analyzer import RawDataCausationAnalyzer
 from timezone_utils import get_morrison_now, get_date_string
 from config import ANALYSIS_CONFIG
+from database import WindDatabase
 from typing import Dict, List
 
 # Backfill helpers
@@ -84,7 +90,7 @@ def run_backfill(dry_run_only: bool = True, max_days: int = 400) -> Dict:
         if combined < 10:
             weather_gaps.append(d)
 
-    # Dry run early return
+    # Execute filling (implement proper backfill)
     if dry_run_only:
         return {
             'mode': 'dry_run',
@@ -97,10 +103,93 @@ def run_backfill(dry_run_only: bool = True, max_days: int = 400) -> Dict:
             'expected_morning_slots': expected_slots,
         }
 
-    # Execute filling (implementation truncated for brevity)
+    # Execute actual backfill
+    import time
+    
+    wind_collector = EcowittCollector()
+    weather_collector = NOAAWeatherCollector()  # Use NOAA for consistent data sources
+
+    inserted_wind = 0
+    inserted_weather = 0
+    wind_fetched_dates: List[str] = []
+    weather_fetched_dates: List[str] = []
+
+    # Fetch wind gaps first
+    failed_wind_dates: List[str] = []
+    api_calls_made = 0
+    for d in wind_gaps:
+        try:
+            records = wind_collector.collect_single_date(d)
+            api_calls_made += 1
+            if records:
+                # Store the wind data
+                db = WindDatabase()
+                inserted_wind += db.insert_wind_data(records)
+                wind_fetched_dates.append(d)
+            # Rate limiting between requests
+            time.sleep(2)
+        except Exception as e:
+            error_msg = str(e).lower()
+            if "upper limit" in error_msg or "rate limit" in error_msg:
+                failed_wind_dates.append(d)
+                time.sleep(60)  # Wait longer for rate limits
+                # Try again after waiting
+                try:
+                    records = wind_collector.collect_single_date(d)
+                    api_calls_made += 1
+                    if records:
+                        inserted_wind += db.insert_wind_data(records)
+                        wind_fetched_dates.append(d)
+                        failed_wind_dates.remove(d)  # Success, remove from failed list
+                except Exception as e2:
+                    pass  # Keep in failed list
+            else:
+                failed_wind_dates.append(d)
+
+    # Fetch weather gaps (need prev day & current day window)
+    failed_weather_dates: List[str] = []
+    for d in weather_gaps:
+        prev = (datetime.fromisoformat(d) - timedelta(days=1)).strftime('%Y-%m-%d')
+        try:
+            records = weather_collector.collect_historical_weather(prev, d, ['morrison_area', 'evergreen_area'])
+            api_calls_made += 1
+            if records:
+                inserted_weather += weather_collector.store_weather_data(records)
+                weather_fetched_dates.append(d)
+            time.sleep(3)  # Conservative rate limiting for NOAA (3s between requests)
+        except Exception as e:
+            error_msg = str(e).lower()
+            if "429" in error_msg or "rate limit" in error_msg:
+                failed_weather_dates.append(d)
+                time.sleep(30)  # Brief wait for NOAA retry
+                # Retry once
+                try:
+                    records = weather_collector.collect_historical_weather(prev, d, ['morrison_area', 'evergreen_area'])
+                    api_calls_made += 1
+                    if records:
+                        inserted_weather += weather_collector.store_weather_data(records)
+                        weather_fetched_dates.append(d)
+                        failed_weather_dates.remove(d)
+                    time.sleep(5)  # Brief delay after successful retry
+                except Exception as e2:
+                    pass  # Keep in failed list
+            else:
+                failed_weather_dates.append(d)
+
     return {
         'mode': 'execute',
-        'message': 'Backfill execution would be implemented here'
+        'date_range': f"{dates[0]} → {dates[-1]}",
+        'wind_gap_days_before': len(wind_gaps),
+        'weather_gap_days_before': len(weather_gaps),
+        'wind_gap_days_filled': len(wind_fetched_dates),
+        'weather_gap_days_filled': len(weather_fetched_dates),
+        'wind_rows_inserted': inserted_wind,
+        'weather_rows_inserted': inserted_weather,
+        'remaining_wind_gaps_estimate': len([d for d in wind_gaps if d not in wind_fetched_dates]),
+        'remaining_weather_gaps_estimate': len([d for d in weather_gaps if d not in weather_fetched_dates]),
+        'failed_wind_dates': failed_wind_dates,
+        'failed_weather_dates': failed_weather_dates,
+        'api_calls_made': api_calls_made,
     }
 
 st.set_page_config(page_title="Raw Data & Causation", page_icon="📂")
@@ -809,6 +898,229 @@ def _render_causal_insights(valid_data: pd.DataFrame, analyzer: RawDataCausation
             st.info("📊 No temperature range shows strong predictive power for excellent wind days (>30% probability).")
 
 
+def _render_enhanced_atmospheric_analysis(daily: pd.DataFrame, start_date: str, end_date: str):
+    """Render enhanced atmospheric analysis using multiple meteorological factors"""
+    st.markdown("### 🌡️ Enhanced Atmospheric Analysis")
+    st.caption("Multi-factor analysis combining atmospheric stability, pressure gradients, and synoptic patterns")
+    
+    if daily.empty:
+        st.info("No data available for enhanced atmospheric analysis.")
+        return
+    
+    try:
+        # Import the multi-factor analyzer
+        from multi_factor_katabatic_analyzer import MultiFactorKatabacticAnalyzer
+        
+        # Suppress any remaining numpy warnings during analysis
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            
+            multi_analyzer = MultiFactorKatabacticAnalyzer()
+            
+            # Get comprehensive analysis
+            with st.spinner("Computing comprehensive atmospheric analysis..."):
+                comprehensive_data = multi_analyzer.get_comprehensive_analysis(start_date, end_date)
+        
+        if comprehensive_data.empty:
+            st.warning("⚠️ No atmospheric data available for the selected date range.")
+            
+            # Run diagnostic to help user understand what's missing
+            st.info("🔍 **Diagnostic: Checking data availability...**")
+            
+            try:
+                analyzer = RawDataCausationAnalyzer()
+                wind_data = analyzer.get_morning_wind_metrics(start_date, end_date)
+                overnight_data = analyzer.get_overnight_metrics(start_date, end_date)
+                
+                col1, col2 = st.columns(2)
+                with col1:
+                    st.metric("Wind Data Days", len(wind_data))
+                with col2:
+                    st.metric("Weather Data Days", len(overnight_data))
+                
+                if not wind_data.empty and not overnight_data.empty:
+                    daily = analyzer.merge_day_level(
+                        analyzer.classify_good_wind_days(wind_data), overnight_data
+                    )
+                    complete_data = daily.dropna(subset=['min_temp_differential_c', 'strong_minutes'])
+                    
+                    st.write(f"**Complete Data (Wind + Weather)**: {len(complete_data)} out of {len(daily)} days")
+                    
+                    if len(complete_data) < 5:
+                        st.error(f"""
+                        ❌ **Insufficient Data for Enhanced Analysis**
+                        
+                        **Need**: At least 10-15 days with both wind and weather data  
+                        **Have**: {len(complete_data)} days with complete data
+                        
+                        **🛠️ Solution**: Use the **Backfill Tools** above to collect missing weather data.
+                        The analysis detected **weather data gaps** that need to be filled.
+                        """)
+                        
+                        # Show specific guidance
+                        st.info("💡 **Next Steps**: Click '🔍 Dry Run Scan' above to see exactly what weather data is missing, then use '🚀 Execute Backfill' to collect it.")
+                else:
+                    st.error("❌ Missing basic wind or weather data. Please ensure data collection is working.")
+                    
+            except Exception as e:
+                st.error(f"❌ Error during diagnostic: {e}")
+            
+            return
+        
+        # Display data availability summary
+        total_days = len(comprehensive_data)
+        excellent_days = comprehensive_data['is_good_wind_day'].sum() if 'is_good_wind_day' in comprehensive_data.columns else 0
+        
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            st.metric("Total Days Analyzed", total_days)
+        with col2:
+            st.metric("Good Wind Days", excellent_days)
+        with col3:
+            if total_days > 0:
+                success_rate = (excellent_days / total_days) * 100
+                st.metric("Success Rate", f"{success_rate:.1f}%")
+        
+        # Show available factors
+        st.markdown("#### 📊 Available Meteorological Factors")
+        
+        factor_groups = {
+            "🌡️ Atmospheric Stability": [
+                'atmospheric_stability_index', 'dewpoint_depression_avg_c', 
+                'overnight_cooling_efficiency', 'radiative_cooling_potential', 'moisture_stability_score'
+            ],
+            "📈 Pressure Gradients": [
+                'avg_pressure_gradient_mb', 'gradient_variability', 
+                'overnight_gradient_strengthening', 'morning_gradient_persistence', 'pressure_wave_indicators'
+            ],
+            "🌀 Synoptic Patterns": [
+                'katabatic_potential_score', 'pattern_confidence'
+            ],
+            "❄️ Temperature (Baseline)": [
+                'min_temp_differential_c'
+            ]
+        }
+        
+        # Show data availability for each factor group
+        for group_name, factors in factor_groups.items():
+            available_factors = [f for f in factors if f in comprehensive_data.columns and comprehensive_data[f].notna().sum() > 0]
+            coverage_pct = []
+            
+            for factor in available_factors:
+                coverage = (comprehensive_data[factor].notna().sum() / len(comprehensive_data)) * 100
+                coverage_pct.append(coverage)
+            
+            if available_factors:
+                avg_coverage = np.mean(coverage_pct)
+                st.write(f"**{group_name}**: {len(available_factors)}/{len(factors)} factors available (avg {avg_coverage:.0f}% coverage)")
+            else:
+                st.write(f"**{group_name}**: ❌ No data available")
+        
+        # Compute and display correlations
+        if len([f for factors in factor_groups.values() for f in factors if f in comprehensive_data.columns and comprehensive_data[f].notna().sum() > 2]) > 0:
+            st.markdown("#### 🔍 Factor Correlations with Wind Outcomes")
+            
+            with st.spinner("Computing correlations..."):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    correlations = multi_analyzer.compute_factor_correlations(comprehensive_data)
+            
+            if 'summary' in correlations and correlations['summary'].get('top_excellent_day_predictors'):
+                top_predictors = correlations['summary']['top_excellent_day_predictors']
+                
+                st.markdown("**🏆 Top Predictors for Good Wind Days:**")
+                
+                for i, predictor in enumerate(top_predictors[:5], 1):
+                    factor_name = predictor['factor']
+                    correlation = predictor['correlation']
+                    strength = predictor.get('strength', 'Unknown')
+                    coverage = predictor.get('data_coverage_pct', 0)
+                    
+                    # Determine emoji based on correlation strength
+                    if abs(correlation) >= 0.5:
+                        strength_emoji = "🔥"
+                    elif abs(correlation) >= 0.3:
+                        strength_emoji = "💪"
+                    elif abs(correlation) >= 0.1:
+                        strength_emoji = "👍"
+                    else:
+                        strength_emoji = "👋"
+                    
+                    direction = "↗️" if correlation > 0 else "↘️"
+                    
+                    st.write(f"{i}. {strength_emoji} **{factor_name.replace('_', ' ').title()}**: {direction} r={correlation:.3f} ({strength.lower()}, {coverage:.0f}% data)")
+                
+                # Create prediction model if we have good correlations
+                if len(top_predictors) >= 2 and abs(top_predictors[0]['correlation']) > 0.2:
+                    st.markdown("#### 🎯 Prediction Model")
+                    
+                    with st.spinner("Creating prediction model..."):
+                        model = multi_analyzer.create_prediction_model(comprehensive_data)
+                    
+                    if 'factors' in model and model['factors']:
+                        st.success("✅ **Prediction Model Created** using top meteorological factors")
+                        
+                        # Show model factors
+                        st.write("**Model Factors:**")
+                        for factor_info in model['factors'][:3]:  # Show top 3
+                            factor_name = factor_info['factor']
+                            weight_info = model['factor_weights'][factor_name]
+                            weight = weight_info['weight']
+                            strength = weight_info['strength']
+                            
+                            st.write(f"• **{factor_name.replace('_', ' ').title()}**: {weight:.1%} weight ({strength.lower()})")
+                        
+                        # Test prediction on recent date if available
+                        if len(comprehensive_data) > 0:
+                            test_date = comprehensive_data['date'].iloc[-1]  # Most recent date
+                            
+                            prediction = multi_analyzer.predict_excellent_day_probability(test_date, model)
+                            
+                            if 'probability' in prediction and prediction['confidence'] > 0.3:
+                                prob_pct = prediction['probability'] * 100
+                                confidence_pct = prediction['confidence'] * 100
+                                
+                                if prob_pct >= 70:
+                                    pred_emoji = "🔥"
+                                    pred_label = "Excellent"
+                                elif prob_pct >= 50:
+                                    pred_emoji = "💪"
+                                    pred_label = "Good"
+                                elif prob_pct >= 30:
+                                    pred_emoji = "👍"
+                                    pred_label = "Fair"
+                                else:
+                                    pred_emoji = "👋"
+                                    pred_label = "Poor"
+                                
+                                st.info(f"""
+                                🎯 **Sample Prediction for {test_date}**:  
+                                {pred_emoji} {prob_pct:.0f}% probability of good wind day ({pred_label})  
+                                📊 Model confidence: {confidence_pct:.0f}%
+                                """)
+                    else:
+                        st.info("⚠️ Could not create reliable prediction model with current data")
+                else:
+                    st.info("ℹ️ **Need Stronger Correlations**: Current factors show weak correlations (<0.2). More data or additional meteorological variables may be needed for reliable prediction.")
+            else:
+                st.info("ℹ️ **Insufficient Data**: Need more days with complete atmospheric data for correlation analysis.")
+        
+        # Show factor details in expandable section
+        with st.expander("📋 View Factor Details", expanded=False):
+            st.markdown("**Data Overview:**")
+            st.dataframe(comprehensive_data.describe())
+            
+            if st.checkbox("Show Raw Data", value=False):
+                st.markdown("**Raw Multi-Factor Data:**")
+                st.dataframe(comprehensive_data)
+        
+    except ImportError:
+        st.error("⚠️ Enhanced atmospheric analysis modules not available. Please ensure all required analyzers are installed.")
+    except Exception as e:
+        st.error(f"Error in enhanced atmospheric analysis: {e}")
+        logger.error(f"Enhanced atmospheric analysis error: {e}")
+
+
 def main():
     st.title("📂 Raw Data & Causation")
     st.caption("Exploratory view linking overnight cooling and morning wind outcomes.")
@@ -882,6 +1194,9 @@ def main():
         
         st.markdown("---")
         _render_weather_correlation_section(daily, start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d'))
+        
+        st.markdown("---")
+        _render_enhanced_atmospheric_analysis(daily, start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d'))
 
     st.markdown("---")
     st.markdown("### Export")

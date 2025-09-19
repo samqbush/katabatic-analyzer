@@ -1,6 +1,7 @@
 """
 Synoptic Pattern Detector
 Identifies when regional weather systems override or disrupt katabatic wind patterns
+Enhanced with atmospheric stability and pressure gradient analysis integration
 """
 import pandas as pd
 import numpy as np
@@ -12,6 +13,15 @@ from typing import Dict, List, Tuple, Optional
 from database import WindDatabase
 from timezone_utils import get_morrison_now
 
+# Import new analyzers for enhanced synoptic detection
+try:
+    from atmospheric_stability_analyzer import AtmosphericStabilityAnalyzer
+    from enhanced_pressure_analyzer import EnhancedPressureAnalyzer
+    ENHANCED_ANALYSIS_AVAILABLE = True
+except ImportError:
+    ENHANCED_ANALYSIS_AVAILABLE = False
+    logging.warning("Enhanced analysis modules not available - using basic synoptic detection only")
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
@@ -20,6 +30,14 @@ class SynopticPatternDetector:
     
     def __init__(self):
         self.db = WindDatabase()
+        
+        # Initialize enhanced analyzers if available
+        if ENHANCED_ANALYSIS_AVAILABLE:
+            self.stability_analyzer = AtmosphericStabilityAnalyzer()
+            self.pressure_analyzer = EnhancedPressureAnalyzer()
+        else:
+            self.stability_analyzer = None
+            self.pressure_analyzer = None
         
     def analyze_synoptic_interference(self, date: str = None) -> Dict:
         """Analyze synoptic interference patterns for a given date or recent period"""
@@ -49,6 +67,135 @@ class SynopticPatternDetector:
         analysis['katabatic_disruption_risk'] = self._calculate_disruption_risk(analysis)
         
         return analysis
+
+    def get_enhanced_analysis(self, target_date: str) -> Dict:
+        """Get enhanced atmospheric analysis using stability and pressure data"""
+        enhanced = {
+            'atmospheric_stability': {},
+            'pressure_gradients': {},
+            'multi_factor_assessment': {},
+            'prediction_confidence': 0
+        }
+        
+        if not ENHANCED_ANALYSIS_AVAILABLE:
+            enhanced['error'] = 'Enhanced analysis modules not available'
+            return enhanced
+        
+        try:
+            # Get 3-day analysis window
+            end_date = target_date
+            start_date = (datetime.strptime(target_date, '%Y-%m-%d') - timedelta(days=2)).strftime('%Y-%m-%d')
+            
+            # Atmospheric stability analysis
+            if self.stability_analyzer:
+                stability_metrics = self.stability_analyzer.get_stability_metrics(start_date, end_date)
+                if not stability_metrics.empty:
+                    target_stability = stability_metrics[stability_metrics['date'] == target_date]
+                    if not target_stability.empty:
+                        enhanced['atmospheric_stability'] = {
+                            'stability_index': target_stability['atmospheric_stability_index'].iloc[0],
+                            'dewpoint_depression': target_stability['dewpoint_depression_avg_c'].iloc[0],
+                            'cooling_efficiency': target_stability['overnight_cooling_efficiency'].iloc[0],
+                            'radiative_potential': target_stability['radiative_cooling_potential'].iloc[0]
+                        }
+            
+            # Pressure gradient analysis
+            if self.pressure_analyzer:
+                pressure_metrics = self.pressure_analyzer.get_pressure_gradient_metrics(start_date, end_date)
+                if not pressure_metrics.empty:
+                    target_pressure = pressure_metrics[pressure_metrics['date'] == target_date]
+                    if not target_pressure.empty:
+                        enhanced['pressure_gradients'] = {
+                            'avg_gradient': target_pressure['avg_pressure_gradient_mb'].iloc[0],
+                            'gradient_variability': target_pressure['gradient_variability'].iloc[0],
+                            'overnight_strengthening': target_pressure['overnight_gradient_strengthening'].iloc[0],
+                            'morning_persistence': target_pressure['morning_gradient_persistence'].iloc[0],
+                            'wave_indicators': target_pressure['pressure_wave_indicators'].iloc[0]
+                        }
+            
+            # Multi-factor assessment
+            enhanced['multi_factor_assessment'] = self._assess_multi_factor_katabatic_potential(enhanced)
+            
+        except Exception as e:
+            logger.error(f"Error in enhanced atmospheric analysis: {e}")
+            enhanced['error'] = str(e)
+        
+        return enhanced
+    
+    def _assess_multi_factor_katabatic_potential(self, enhanced_data: Dict) -> Dict:
+        """Assess katabatic potential using multiple atmospheric factors"""
+        assessment = {
+            'overall_potential': 0,
+            'limiting_factors': [],
+            'enhancing_factors': [],
+            'confidence_score': 0
+        }
+        
+        potential_factors = []
+        confidence_factors = []
+        
+        # Atmospheric stability factors
+        stability_data = enhanced_data.get('atmospheric_stability', {})
+        if stability_data:
+            stability_index = stability_data.get('stability_index')
+            if stability_index is not None:
+                potential_factors.append(('stability', stability_index * 0.3))
+                confidence_factors.append(0.25)
+                
+                if stability_index > 0.7:
+                    assessment['enhancing_factors'].append('High atmospheric stability')
+                elif stability_index < 0.3:
+                    assessment['limiting_factors'].append('Low atmospheric stability')
+            
+            cooling_efficiency = stability_data.get('cooling_efficiency')
+            if cooling_efficiency is not None and cooling_efficiency < -2.0:  # Good cooling
+                potential_factors.append(('cooling', 0.2))
+                assessment['enhancing_factors'].append('Efficient overnight cooling')
+                confidence_factors.append(0.15)
+            elif cooling_efficiency is not None and cooling_efficiency > -0.5:  # Poor cooling
+                assessment['limiting_factors'].append('Poor overnight cooling')
+        
+        # Pressure gradient factors
+        pressure_data = enhanced_data.get('pressure_gradients', {})
+        if pressure_data:
+            avg_gradient = pressure_data.get('avg_gradient')
+            if avg_gradient is not None:
+                # Positive gradient favors katabatic flow
+                gradient_score = max(0, min(avg_gradient / 2.0, 1.0))  # Normalize
+                potential_factors.append(('pressure_gradient', gradient_score * 0.25))
+                confidence_factors.append(0.2)
+                
+                if avg_gradient > 0.5:
+                    assessment['enhancing_factors'].append('Favorable pressure gradient')
+                elif avg_gradient < -0.5:
+                    assessment['limiting_factors'].append('Unfavorable pressure gradient')
+            
+            wave_indicators = pressure_data.get('wave_indicators')
+            if wave_indicators is not None and wave_indicators > 0.5:
+                assessment['limiting_factors'].append('Mountain wave interference detected')
+                potential_factors.append(('wave_interference', -0.15))
+            
+            morning_persistence = pressure_data.get('morning_persistence')
+            if morning_persistence is not None:
+                potential_factors.append(('persistence', morning_persistence * 0.15))
+                confidence_factors.append(0.1)
+                
+                if morning_persistence > 0.7:
+                    assessment['enhancing_factors'].append('Good morning gradient persistence')
+                elif morning_persistence < 0.3:
+                    assessment['limiting_factors'].append('Poor morning gradient persistence')
+        
+        # Calculate overall potential (0-1 scale)
+        if potential_factors:
+            total_potential = sum(score for _, score in potential_factors)
+            assessment['overall_potential'] = max(0, min(1, total_potential))
+        
+        # Calculate confidence score
+        if confidence_factors:
+            assessment['confidence_score'] = min(1, sum(confidence_factors))
+        
+        return assessment
+
 
 # Backward compatibility alias for older test/import expectations
 class SynopticDetector(SynopticPatternDetector):
