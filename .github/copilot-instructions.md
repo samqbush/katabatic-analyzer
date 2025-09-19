@@ -14,9 +14,10 @@ Key Tables (minimal subset): `wind_data` (primary measurements + flags), `wind_s
 Morning Window: 06:00–08:00 America/Denver; strong event threshold default 15 mph; additional strength tiers computed in analyzer.
 
 **Weather Data Sources**:
-- **Historical Analysis & Backfill**: NOAA government stations only (`noaa_weather_collector.py`) using Chatfield Dam (morrison_area) & Golden 2 SW (evergreen_area) for consistent elevation-based temperature differentials
+- **Historical Analysis & Backfill**: NOAA government stations ONLY (`noaa_weather_collector.py`) using Wheat Ridge 2 CO US (USC00058995) for Morrison area & Evergreen CO US (USC00052790) for higher elevation area
 - **Predictions Only**: Visual Crossing API (`weather_collector.py`) for forecast data in prediction workflows within `app.py`
 - **Correlation Analysis**: Use only NOAA data to ensure consistent geographic reference points and data quality
+- **No Fallback Stations**: Do not fallback to deprecated stations (Chatfield Dam USC00051294, Golden 2 SW USC00052759) or other weather sources
 
 ### When Adding Features
 Use existing patterns: 
@@ -24,7 +25,7 @@ Use existing patterns:
 - Analysis: Put new derived trend/stat logic in `WindAnalyzer` unless it's multi-entity (then a focused helper module ending with `_analyzer.py`).
 - Dashboard: Add a discrete render method `_render_<feature>()` and invoke from `_render_main_content()` maintaining section separators (`st.markdown("---")`).
 - Background/auto tasks: Reuse `_check_and_collect_today()` gating logic; avoid duplicate implicit collection triggers.
-- Weather Data: Use NOAA collector (`noaa_weather_collector.py`) for all historical weather analysis; use Visual Crossing (`weather_collector.py`) only for predictions within `app.py`
+- Weather Data: Use NOAA collector (`noaa_weather_collector.py`) for all historical weather analysis with current active stations (Wheat Ridge 2 & Evergreen); use Visual Crossing (`weather_collector.py`) only for predictions within `app.py`
 
 ### Conventions & Patterns
 - Time Handling: Always convert using helpers in `timezone_utils.py` before classification; never assume UTC offset directly.

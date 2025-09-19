@@ -5,6 +5,7 @@
 # Database files
 data/wind_data.db
 data/test_*.db
+data/*_backup_*.db
 
 # Logs
 data/logs/*.log

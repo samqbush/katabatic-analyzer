@@ -17,16 +17,18 @@ from config import ANALYSIS_CONFIG
 from typing import Dict, List
 
 # Backfill helpers
-def run_backfill(dry_run_only: bool = True, max_days: int = 400, skip_weather_api: bool = False) -> Dict:
+def run_backfill(dry_run_only: bool = True, max_days: int = 400) -> Dict:
     """Scan (and optionally fill) wind + overnight weather gaps from 2025-07-01 onward.
 
     Execution mode fetches only missing dates (per-category) to minimize API usage.
     Includes rate limiting and retry logic.
     
     Args:
-        dry_run_only: If True, only scan gaps without fetching
+        dry_run_only: If True, only scan for gaps without fetching data. This allows you to see
+                     what data is missing before committing to API calls. Shows wind gaps 
+                     (days with <90% of expected 5-minute readings during morning hours) and
+                     weather gaps (days missing overnight temperature data from NOAA stations).
         max_days: Maximum historical days to consider  
-        skip_weather_api: If True, skip NOAA weather API calls entirely
         
     Returns:
         Dict: Structured result with counts and sample gap lists.
@@ -91,7 +93,6 @@ def run_backfill(dry_run_only: bool = True, max_days: int = 400, skip_weather_ap
             'sample_wind_gaps': wind_gaps[:15],
             'sample_weather_gaps': weather_gaps[:15],
             'expected_morning_slots': expected_slots,
-            'skip_weather_api': skip_weather_api,
         }
 
     # Execute filling
@@ -144,40 +145,37 @@ def run_backfill(dry_run_only: bool = True, max_days: int = 400, skip_weather_ap
 
     # Fetch weather gaps (need prev day & current day window) – use historical endpoint per gap (prev, current)
     failed_weather_dates: List[str] = []
-    if not skip_weather_api:
-        for d in weather_gaps:
-            prev = (datetime.fromisoformat(d) - timedelta(days=1)).strftime('%Y-%m-%d')
-            try:
-                records = weather_collector.collect_historical_weather(prev, d, ['morrison_area', 'evergreen_area'])
-                api_calls_made += 1
-                if records:
-                    inserted_weather += weather_collector.store_weather_data(records)
-                    weather_fetched_dates.append(d)
-                time.sleep(3)  # Conservative rate limiting for NOAA (3s between requests)
-            except Exception as e:
-                error_msg = str(e).lower()
-                if "429" in error_msg or "rate limit" in error_msg:
-                    st.warning(f"⚠️ Visual Crossing rate limit hit at {d}. Waiting 5 minutes...")
-                    failed_weather_dates.append(d)
-                    time.sleep(30)  # Brief wait for NOAA retry
-                    # Retry once
-                    try:
-                        records = weather_collector.collect_historical_weather(prev, d, ['morrison_area', 'evergreen_area'])
-                        api_calls_made += 1
-                        if records:
-                            inserted_weather += weather_collector.store_weather_data(records)
-                            weather_fetched_dates.append(d)
-                            failed_weather_dates.remove(d)
-                        time.sleep(5)  # Brief delay after successful retry
-                    except Exception as e2:
-                        st.error(f"❌ Weather retry failed after 5min wait for {d}: {e2}")
-                else:
-                    st.warning(f"Weather backfill failed for {d}: {e}")
-                    failed_weather_dates.append(d)
-            completed += 1
-            progress.progress(min(100, int(completed / max(total_tasks,1) * 100)))
-    else:
-        st.info("ℹ️ Skipping NOAA weather collection per user selection.")
+    for d in weather_gaps:
+        prev = (datetime.fromisoformat(d) - timedelta(days=1)).strftime('%Y-%m-%d')
+        try:
+            records = weather_collector.collect_historical_weather(prev, d, ['morrison_area', 'evergreen_area'])
+            api_calls_made += 1
+            if records:
+                inserted_weather += weather_collector.store_weather_data(records)
+                weather_fetched_dates.append(d)
+            time.sleep(3)  # Conservative rate limiting for NOAA (3s between requests)
+        except Exception as e:
+            error_msg = str(e).lower()
+            if "429" in error_msg or "rate limit" in error_msg:
+                st.warning(f"⚠️ NOAA rate limit hit at {d}. Waiting 30 seconds...")
+                failed_weather_dates.append(d)
+                time.sleep(30)  # Brief wait for NOAA retry
+                # Retry once
+                try:
+                    records = weather_collector.collect_historical_weather(prev, d, ['morrison_area', 'evergreen_area'])
+                    api_calls_made += 1
+                    if records:
+                        inserted_weather += weather_collector.store_weather_data(records)
+                        weather_fetched_dates.append(d)
+                        failed_weather_dates.remove(d)
+                    time.sleep(5)  # Brief delay after successful retry
+                except Exception as e2:
+                    st.error(f"❌ Weather retry failed after 30s wait for {d}: {e2}")
+            else:
+                st.warning(f"Weather backfill failed for {d}: {e}")
+                failed_weather_dates.append(d)
+        completed += 1
+        progress.progress(min(100, int(completed / max(total_tasks,1) * 100)))
         # Still increment progress for weather gaps that were skipped
         completed += len(weather_gaps)
         progress.progress(min(100, int(completed / max(total_tasks,1) * 100)))
@@ -198,7 +196,6 @@ def run_backfill(dry_run_only: bool = True, max_days: int = 400, skip_weather_ap
         'failed_wind_dates': failed_wind_dates,
         'failed_weather_dates': failed_weather_dates,
         'api_calls_made': api_calls_made,
-        'skip_weather_api': skip_weather_api,
     }
 
 def run_targeted_weather_backfill(min_strong_minutes: int = 70) -> Dict:
@@ -454,7 +451,7 @@ def render_day_detail(selected_date: str):
 
     with col2:
         st.markdown("### Overnight Temps & Differential")
-        st.caption("🏔️ Weather Stations: Chatfield Dam (lower elevation) & Golden 2 SW (higher elevation)")
+        st.caption("🏔️ Weather Stations: Wheat Ridge 2 (lower elevation) & Evergreen (higher elevation)")
         if weather_raw.empty:
             st.warning("No overnight weather data")
         else:
@@ -479,9 +476,9 @@ def render_day_detail(selected_date: str):
             if morrison_col and evergreen_col:
                 diff = pivot[evergreen_col] - pivot[morrison_col]
                 fig2 = go.Figure()
-                fig2.add_trace(go.Scatter(x=pivot.index, y=pivot[morrison_col], name='Morrison Area (Chatfield Dam)'))
-                fig2.add_trace(go.Scatter(x=pivot.index, y=pivot[evergreen_col], name='Evergreen Area (Golden 2 SW)'))
-                fig2.add_trace(go.Scatter(x=diff.index, y=diff, name='Temp Diff (Golden-Chatfield)', line=dict(dash='dot')))
+                fig2.add_trace(go.Scatter(x=pivot.index, y=pivot[morrison_col], name='Morrison Area (Wheat Ridge 2)'))
+                fig2.add_trace(go.Scatter(x=pivot.index, y=pivot[evergreen_col], name='Evergreen Area (Evergreen)'))
+                fig2.add_trace(go.Scatter(x=diff.index, y=diff, name='Temp Diff (Evergreen-Wheat Ridge)', line=dict(dash='dot')))
                 fig2.update_layout(height=300, margin=dict(l=10,r=10,t=40,b=10))
                 st.plotly_chart(fig2, use_container_width=True)
             else:
@@ -500,18 +497,32 @@ def main():
     st.markdown("### Data Backfill (July 1 2025 → Today)")
     with st.expander("Backfill Tools", expanded=False):
         st.write("Ensure raw wind & overnight weather coverage from July 1 2025 onward.")
-        st.info("ℹ️ **Data Source**: All weather data collection now uses NOAA government stations (Chatfield Dam & Golden 2 SW) for consistent elevation-based analysis.")
+        st.info("ℹ️ **Data Source**: All weather data collection now uses NOAA government stations (Wheat Ridge 2 & Evergreen) for consistent elevation-based analysis.")
         st.success("🚀 **No Daily Limits**: NOAA CDO API has generous rate limits - can process all missing dates in one execution!")
         
-        col_skip, col_dry, col_exec = st.columns([1,1,1])
-        with col_skip:
-            skip_weather = st.checkbox("Skip Weather", value=False, help="Skip NOAA weather data collection")
+        # Add explanation for dry run
+        with st.expander("ℹ️ What does Dry Run Scan do?", expanded=False):
+            st.markdown("""
+            **Dry Run Scan** analyzes your data without making any API calls or changes:
+            
+            - **Wind Gaps**: Identifies days with <90% of expected 5-minute wind readings during morning hours (6-8 AM)
+            - **Weather Gaps**: Finds days missing overnight temperature data from NOAA weather stations
+            - **Safe Preview**: Shows exactly what data is missing before you commit to fetching it
+            - **No API Usage**: Completely safe to run - only reads your existing database
+            
+            Use this first to see what's missing, then use Execute Backfill to actually fetch the data.
+            """)
+        
+        col_dry, col_exec = st.columns([1,1])
         with col_dry:
-            dry_run = st.button("🔍 Dry Run Scan", key="backfill_dry_run")
+            dry_run = st.button("🔍 Dry Run Scan", key="backfill_dry_run", 
+                               help="Preview missing data without making API calls")
         with col_exec:
-            execute = st.button("⚙️ Execute Backfill", key="backfill_execute")
+            execute = st.button("⚙️ Execute Backfill", key="backfill_execute",
+                               help="Actually fetch missing wind and weather data")
+        
         if dry_run or execute:
-            results = run_backfill(dry_run_only=not execute, skip_weather_api=skip_weather)
+            results = run_backfill(dry_run_only=not execute)
             st.json(results)
             if execute:
                 st.success("Backfill execution complete.")
@@ -563,7 +574,7 @@ def main():
         
         if target_weather:
             with st.spinner("Fetching NOAA weather data for solid wind days..."):
-                st.caption("🏔️ Using Chatfield Dam (Morrison area) & Golden 2 SW (Evergreen area) weather stations")
+                st.caption("🏔️ Using Wheat Ridge 2 (Morrison area) & Evergreen (higher elevation) weather stations")
                 results = run_targeted_weather_backfill(min_strong_minutes=min_strong)
             
             # Show only essential results to user
@@ -606,11 +617,11 @@ def main():
             st.warning("No weather data found for correlation analysis")
     except Exception as e:
         logger.error(f"Failed to get station info: {e}")
-        st.info("🏔️ **Weather Stations**: Using Chatfield Dam (Morrison area) & Golden 2 SW (Evergreen area)")
+        st.info("🏔️ **Weather Stations**: Using Wheat Ridge 2 (Morrison area) & Evergreen (higher elevation)")
     
     with st.expander("Weather → Wind Correlations from Available Data", expanded=True):
-        st.info("🏔️ **Weather Stations**: Using NOAA government stations - Chatfield Dam (Morrison area) & Golden 2 SW (Evergreen area) for elevation-based temperature differentials")
-        st.warning("⚠️ **Geographic Limitation**: Golden 2 SW is north of ideal location. A closer west-side station (Lakewood 1.5 WSW) was identified but not accessible via current API.")
+        st.info("🏔️ **Weather Stations**: Using NOAA government stations - Wheat Ridge 2 (Morrison area) & Evergreen (higher elevation) for elevation-based temperature differentials")
+        st.warning("⚠️ **Geographic Limitation**: Previous analysis used Golden 2 SW & Chatfield Dam. Updated to use better-positioned stations closer to wind monitor location.")
         try:
             # Use our known data range to avoid undefined variable issues
             analysis_start_date = '2025-07-01'
@@ -861,7 +872,7 @@ def main():
                     x='min_temp_differential_c',
                     y='morning_avg_wind_mph',
                     color='category',
-                    title='Morning Avg Wind vs Overnight Temperature Differential (Golden 2 SW - Chatfield Dam)',
+                    title='Morning Avg Wind vs Overnight Temperature Differential (Evergreen - Wheat Ridge 2)',
                     labels={'min_temp_differential_c': 'Min Temp Differential (°C)', 'morning_avg_wind_mph': 'Morning Avg Wind (mph)'}
                 )
                 st.plotly_chart(fig_scatter, use_container_width=True)
