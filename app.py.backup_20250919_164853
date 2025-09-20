@@ -1,0 +1,1082 @@
+"""
+Katabatic Wind Analyzer - Main Streamlit Dashboard
+Morrison, Colorado Wind Pattern Analysis
+"""
+import streamlit as st
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+from datetime import datetime, timedelta
+import logging
+import os
+import sqlite3
+from typing import Dict, List, Optional
+
+# Import our modules
+from config import validate_config, DISPLAY_CONFIG, ANALYSIS_CONFIG, DATABASE_CONFIG
+from database import WindDatabase
+from data_collector import EcowittCollector
+from analyzer import WindAnalyzer
+from timezone_utils import get_morrison_now, get_date_string
+
+# Configure logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# Page configuration
+st.set_page_config(
+    page_title="Morrison Wind Analyzer",
+    page_icon="🌪️",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+# Custom CSS for better styling
+st.markdown("""
+<style>
+    .metric-card {
+        background-color: #f0f2f6;
+        padding: 1rem;
+        border-radius: 0.5rem;
+        border-left: 4px solid #ff6b6b;
+    }
+    .strong-wind-event {
+        background-color: #ffe6e6;
+        padding: 0.5rem;
+        border-radius: 0.25rem;
+        margin: 0.25rem 0;
+    }
+    .data-available {
+        color: #28a745;
+        font-weight: bold;
+    }
+    .data-missing {
+        color: #dc3545;
+        font-weight: bold;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+class WindAnalyzerDashboard:
+    """Main dashboard application class"""
+    
+    def __init__(self):
+        """Initialize dashboard components"""
+        try:
+            validate_config()
+            self.db = WindDatabase()
+            self.collector = EcowittCollector()
+            self.analyzer = WindAnalyzer(self.db)
+            self.config_valid = True
+        except Exception as e:
+            st.error(f"Configuration error: {e}")
+            self.config_valid = False
+    
+    def _should_collect_today(self):
+        """
+        Check if today's data should be automatically collected
+        Returns True if current Morrison time is after 8am and today's data is missing
+        """
+        from config import ANALYSIS_CONFIG
+        
+        morrison_now = get_morrison_now()
+        
+        # Check if it's after 8am in Morrison
+        if morrison_now.hour < ANALYSIS_CONFIG['morning_end_hour']:
+            return False
+        
+        # Check if we already have data for today
+        today_str = get_date_string(morrison_now)
+        today_data = self.db.get_measurements_for_date(today_str)
+        
+        # If we have no data, collect
+        # Don't auto-collect if we already have some data to avoid repeated collections
+        return len(today_data) == 0
+    
+    def _check_and_collect_today(self):
+        """Check if today's data should be collected and collect it automatically"""
+        if not self.config_valid:
+            return
+            
+        try:
+            if self._should_collect_today():
+                morrison_now = get_morrison_now()
+                st.info(f"🔄 Automatically collecting today's data (current time: {morrison_now.strftime('%I:%M %p')})")
+                
+                # Use session state to prevent repeated auto-collection
+                if 'auto_collected_today' not in st.session_state:
+                    st.session_state.auto_collected_today = set()
+                
+                today_str = get_date_string(morrison_now)
+                if today_str not in st.session_state.auto_collected_today:
+                    self._collect_today()
+                    st.session_state.auto_collected_today.add(today_str)
+                    
+        except Exception as e:
+            logger.error(f"Error in automatic collection check: {e}")
+    
+    def run(self):
+        """Run the main dashboard"""
+        # Header
+        st.title("🌪️ Morrison Wind Analyzer")
+        st.subheader("Morrison, Colorado Wind Pattern Analysis")
+        
+        if not self.config_valid:
+            st.error("Please check your configuration and API credentials in the .env file")
+            return
+        
+        # Check for automatic data collection
+        self._check_and_collect_today()
+        
+        # Sidebar for configuration and controls
+        self._render_sidebar()
+        
+        # Main dashboard content
+        self._render_main_content()
+    
+    def _render_sidebar(self):
+        """Render sidebar with controls and configuration"""
+        st.sidebar.header("Data Collection")
+        
+        # Today's data collection (only show after 8am)
+        morrison_now = get_morrison_now()
+        from config import ANALYSIS_CONFIG
+        
+        if morrison_now.hour >= ANALYSIS_CONFIG['morning_end_hour']:
+            if st.sidebar.button("Collect Today", type="secondary"):
+                self._collect_today()
+            st.sidebar.markdown("---")
+        
+        # Quick collection buttons
+        col1, col2 = st.sidebar.columns(2)
+        
+        with col1:
+            if st.button("Collect Yesterday", type="primary"):
+                self._collect_yesterday()
+        
+        with col2:
+            if st.button("Fill Missing Days"):
+                self._fill_missing_days()
+        
+        # Date range collection
+        st.sidebar.subheader("Custom Date Range")
+        
+        # Default to last week
+        default_end = get_morrison_now().date() - timedelta(days=1)
+        default_start = default_end - timedelta(days=6)
+        
+        start_date = st.sidebar.date_input("Start Date", value=default_start)
+        end_date = st.sidebar.date_input("End Date", value=default_end)
+        
+        if st.sidebar.button("Collect Date Range"):
+            self._collect_date_range(start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d'))
+        
+        # Configuration display
+        st.sidebar.subheader("Analysis Settings")
+        st.sidebar.info(f"""
+        **Wind Threshold:** {ANALYSIS_CONFIG['wind_threshold_mph']} mph  
+        **Morning Hours:** {ANALYSIS_CONFIG['morning_start_hour']}:00 - {ANALYSIS_CONFIG['morning_end_hour']}:00  
+        **Timezone:** America/Denver
+        """)
+    
+    def _render_main_content(self):
+        """Render main dashboard content"""
+        # Data status overview
+        self._render_data_status()
+        
+        st.markdown("---")
+        
+        # Navigation to Advanced Analysis
+        self._render_analysis_navigation()
+        
+        st.markdown("---")
+        
+        # Prediction Tracking Section
+        self._render_prediction_tracking()
+        
+        st.markdown("---")
+        
+        # Key metrics
+        self._render_key_metrics()
+        
+        st.markdown("---")
+        
+        # Charts and visualizations
+        self._render_visualizations()
+        
+        st.markdown("---")
+        
+        # Data status and tables
+        self._render_data_status()
+        self._render_detailed_data_tables()
+    
+    def _render_data_status(self):
+        """Render data availability status for recent days"""
+        st.subheader("📊 Data Status (Last 7 Days)")
+        
+        # Get data summary - include today
+        summary = self.db.get_data_summary(days=7)
+        
+        # Display as columns for each day
+        cols = st.columns(7)
+        
+        # Show last 7 days including today
+        end_date = get_morrison_now().date()
+        
+        for i, col in enumerate(cols):
+            date = end_date - timedelta(days=6-i)
+            date_str = date.strftime('%Y-%m-%d')
+            
+            with col:
+                if date_str in summary['available_dates']:
+                    st.markdown(f'<div class="data-available">✅ {date.strftime("%m/%d")}</div>', 
+                              unsafe_allow_html=True)
+                else:
+                    st.markdown(f'<div class="data-missing">❌ {date.strftime("%m/%d")}</div>', 
+                              unsafe_allow_html=True)
+        
+        # Summary statistics
+        st.markdown(f"""
+        **Data Coverage:** {summary['data_coverage']:.1f}%  
+        **Total Records:** {summary['total_records']:,}  
+        **Missing Days:** {len(summary['missing_dates'])}
+        """)
+    
+    def _render_detailed_data_tables(self):
+        """Render detailed data tables with tabs"""
+        st.subheader("📋 Recent Data")
+        
+        # Tabs for different data views
+        tab1, tab2, tab3, tab4 = st.tabs(["Wind Sessions", "Recent Measurements", "Morning Summary", "Export Data"])
+        
+        with tab1:
+            # Show wind sessions
+            sessions_df = self.analyzer.get_recent_sessions(limit=20)
+            if not sessions_df.empty:
+                # Process sessions for display
+                sessions_display = sessions_df.copy()
+                
+                # Add quality emoji
+                quality_emojis = {'epic': '🔥', 'excellent': '⭐', 'good': '✅', 'marginal': '⚠️'}
+                sessions_display['Quality'] = sessions_display['quality_rating'].map(quality_emojis) + ' ' + sessions_display['quality_rating'].str.title()
+                
+                # Format time range
+                sessions_display['Time Range'] = sessions_display['start_time'] + ' - ' + sessions_display['end_time']
+                
+                # Format duration
+                sessions_display['Duration'] = sessions_display['duration_minutes'].astype(str) + ' min'
+                
+                # Format speed range
+                sessions_display['Speed Range'] = (sessions_display['min_speed'].round(1).astype(str) + '-' + 
+                                                 sessions_display['max_speed'].round(1).astype(str) + ' mph')
+                
+                st.dataframe(
+                    sessions_display,
+                    column_config={
+                        'date': st.column_config.DateColumn('Date', format="M/D/YY"),
+                        'Time Range': st.column_config.TextColumn('Time Range', width="medium"),
+                        'Duration': st.column_config.TextColumn('Duration', width="small"),
+                        'avg_speed': st.column_config.NumberColumn('Avg Speed (mph)', format="%.1f"),
+                        'Speed Range': st.column_config.TextColumn('Speed Range', width="medium"),
+                        'Quality': st.column_config.TextColumn('Quality', width="medium"),
+                        'gear_recommendation': st.column_config.TextColumn('Gear Rec', width="large"),
+                        'session_type': st.column_config.TextColumn('Type', width="medium")
+                    },
+                    column_order=['date', 'Time Range', 'Duration', 'avg_speed', 'Speed Range', 'Quality', 'gear_recommendation'],
+                    hide_index=True,
+                    use_container_width=True
+                )
+            else:
+                st.info("No wind sessions detected yet. Collect more morning data to see sessions.")
+        
+        with tab2:
+            # Show recent measurements - get last 3 days of data
+            from datetime import datetime, timedelta
+            from timezone_utils import get_morrison_now, get_date_string
+            
+            end_date = get_date_string(get_morrison_now())
+            start_date = get_date_string(get_morrison_now() - timedelta(days=3))
+            
+            recent_df = self.db.get_wind_data(start_date, end_date)
+            if not recent_df.empty:
+                # Sort by datetime and take the most recent 50 records
+                recent_df = recent_df.sort_values('datetime_local', ascending=False).head(50)
+                
+                # Limit columns for better display
+                columns = ['datetime_local', 'wind_speed', 'wind_gust', 'wind_direction', 'is_morning_hours', 'is_strong_wind_event']
+                display_df = recent_df[columns].copy()
+                
+                st.dataframe(
+                    display_df,
+                    column_config={
+                        'datetime_local': 'Date/Time',
+                        'wind_speed': st.column_config.NumberColumn('Wind Speed (mph)', format="%.1f"),
+                        'wind_gust': st.column_config.NumberColumn('Wind Gust (mph)', format="%.1f"),
+                        'wind_direction': st.column_config.NumberColumn('Direction (°)', format="%d"),
+                        'is_morning_hours': 'Morning Hours',
+                        'is_strong_wind_event': 'Strong Wind Event'
+                    },
+                    use_container_width=True
+                )
+            else:
+                st.info("No recent measurement data available")
+        
+        with tab3:
+            # Daily summary - now using morning hours only for consistency
+            daily_patterns = self.analyzer.analyze_daily_patterns(morning_only=True)
+            
+            if daily_patterns and 'daily_summary' in daily_patterns:
+                # Add header with data scope information
+                data_scope = daily_patterns.get('data_scope', 'Morning Hours (6-8am)')
+                st.markdown(f"### 📊 Daily Morning Wind Summary ({data_scope})")
+                
+                summary_df = pd.DataFrame.from_dict(daily_patterns['daily_summary'], orient='index')
+                summary_df.index.name = 'Date'
+                summary_df = summary_df.reset_index()
+                
+                st.dataframe(
+                    summary_df,
+                    column_config={
+                        'Date': 'Date',
+                        'wind_speed_mean': st.column_config.NumberColumn('Avg Morning Wind (mph)', format="%.1f"),
+                        'wind_speed_max': st.column_config.NumberColumn('Max Morning Wind (mph)', format="%.1f"),
+                        'is_strong_wind_event_sum': st.column_config.NumberColumn('Strong Wind Events (Morning)', format="%d")
+                    },
+                    use_container_width=True
+                )
+                
+                # Add information about the data scope and measurement counts
+                total_days = len(summary_df)
+                analysis_period = daily_patterns.get('analysis_period', 'Unknown period')
+                st.info(f"📊 Showing {total_days} days of morning wind data ({analysis_period})")
+                
+                # Show morning hours definition
+                st.markdown("**Morning Hours Definition:** 6:00 AM - 8:00 AM (Morrison Local Time)")
+            else:
+                st.info("No morning wind data available for the selected period")
+        
+        with tab4:
+            # Export functionality
+            st.markdown("### 📤 Export Wind Data")
+            
+            col1, col2 = st.columns(2)
+            with col1:
+                export_start = st.date_input("Start Date", value=pd.Timestamp.now() - pd.Timedelta(days=7))
+                export_end = st.date_input("End Date", value=pd.Timestamp.now())
+            
+            with col2:
+                export_type = st.selectbox("Data Type", [
+                    "All Data",
+                    "Morning Hours Only", 
+                    "Strong Wind Events Only"
+                ])
+            
+            if st.button("Generate Export"):
+                start_str = export_start.strftime('%Y-%m-%d')
+                end_str = export_end.strftime('%Y-%m-%d')
+                
+                # Get data based on selection
+                if export_type == "All Data":
+                    export_df = self.db.get_wind_data(start_str, end_str)
+                elif export_type == "Morning Hours Only":
+                    export_df = self.db.get_wind_data(start_str, end_str, morning_only=True)
+                else:  # Strong Wind Events Only
+                    export_df = self.db.get_wind_data(start_str, end_str, katabatic_only=True)
+                
+                if not export_df.empty:
+                    # Format for export
+                    export_df['datetime_local'] = pd.to_datetime(export_df['datetime_local']).dt.strftime('%Y-%m-%d %H:%M:%S')
+                    
+                    # Convert to CSV
+                    csv = export_df.to_csv(index=False)
+                    
+                    # Download button
+                    filename = f"morrison_wind_data_{start_str}_to_{end_str}_{export_type.lower().replace(' ', '_')}.csv"
+                    st.download_button(
+                        label="Download CSV",
+                        data=csv,
+                        file_name=filename,
+                        mime='text/csv'
+                    )
+                    
+                    st.success(f"Export ready! {len(export_df)} records")
+                else:
+                    st.warning("No data found for the selected criteria")
+            
+            # Debug Export Info
+            st.markdown("---")
+            st.markdown("#### 🔧 Debug Export (For Support & Analysis)")
+            st.info("""
+            **For comprehensive debugging exports, use the command line:**
+            
+            ```bash
+            # Quick 14-day export
+            python quick_export.py
+            
+            # Custom export
+            python export_debug_data.py --days 30
+            ```
+            
+            This creates 8 files with complete system data perfect for debugging support.
+            """)
+                    
+    
+    def _render_key_metrics(self):
+        """Render key metrics and summary cards"""
+        st.subheader("🌪️ Wind Session Analysis")
+        
+        # Get session summary
+        session_summary = self.analyzer.get_session_summary(days=7)
+        
+        # Display metrics in columns
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            st.metric(
+                label="Sessions This Week",
+                value=session_summary['total_sessions']
+            )
+        
+        with col2:
+            st.metric(
+                label="Total Session Time",
+                value=f"{session_summary['total_session_time']} min"
+            )
+        
+        with col3:
+            st.metric(
+                label="Avg Session Speed",
+                value=f"{session_summary['avg_session_speed']} mph"
+            )
+        
+        with col4:
+            st.metric(
+                label="Avg Session Duration",
+                value=f"{session_summary['avg_session_duration']} min"
+            )
+        
+        # Show best session of the week
+        if session_summary['best_session']:
+            best = session_summary['best_session']
+            st.info(f"🏆 **Best Session This Week:** {best['date']} at {best['start_time']}-{best['end_time']} "
+                   f"({best['duration_minutes']}min, {best['avg_speed']}mph avg, {best['quality_rating']})")
+        
+        # Show quality breakdown
+        if session_summary['quality_breakdown']:
+            quality_cols = st.columns(len(session_summary['quality_breakdown']))
+            for i, (quality, count) in enumerate(session_summary['quality_breakdown'].items()):
+                with quality_cols[i]:
+                    emoji = {'epic': '🔥', 'excellent': '⭐', 'good': '✅', 'marginal': '⚠️'}.get(quality, '📊')
+                    st.metric(f"{emoji} {quality.title()}", count)
+    
+    def _render_visualizations(self):
+        """Render charts and visualizations"""
+        st.subheader("📈 Morning Wind Speed Analysis (6-8am)")
+        
+        # Get recent wind data - include today and last 14 days
+        end_date = get_date_string(get_morrison_now())  # Include today
+        start_date = get_date_string(get_morrison_now() - timedelta(days=14))
+        
+        df = self.db.get_wind_data(start_date, end_date, morning_only=True)
+        
+        if not df.empty:
+            # Convert datetime for plotting
+            df['datetime_local'] = pd.to_datetime(df['datetime_local'])
+            
+            # Show data range being displayed
+            st.info(f"📊 Showing morning wind data from {start_date} to {end_date} ({len(df)} measurements)")
+            
+            # Create time series chart
+            fig = go.Figure()
+            
+            # Add session highlight bands first (so they appear behind the data)
+            sessions_df = self.analyzer.get_sessions_for_date_range(start_date, end_date)
+            if not sessions_df.empty:
+                # Define colors for session quality
+                quality_colors = {
+                    'epic': {'color': 'rgba(255, 0, 0, 0.2)', 'border': 'red'},
+                    'excellent': {'color': 'rgba(255, 165, 0, 0.2)', 'border': 'orange'},
+                    'good': {'color': 'rgba(0, 128, 0, 0.2)', 'border': 'green'},
+                    'marginal': {'color': 'rgba(128, 128, 128, 0.2)', 'border': 'gray'}
+                }
+                
+                for _, session in sessions_df.iterrows():
+                    session_date = session['date']
+                    start_time = f"{session_date}T{session['start_time']}"
+                    end_time = f"{session_date}T{session['end_time']}"
+                    quality = session['quality_rating']
+                    
+                    # Parse times for plotting
+                    start_dt = pd.to_datetime(start_time).tz_localize('America/Denver')
+                    end_dt = pd.to_datetime(end_time).tz_localize('America/Denver')
+                    
+                    # Add session highlight band
+                    color_info = quality_colors.get(quality, quality_colors['marginal'])
+                    fig.add_vrect(
+                        x0=start_dt,
+                        x1=end_dt,
+                        fillcolor=color_info['color'],
+                        layer="below",
+                        line_width=2,
+                        line_color=color_info['border']
+                    )
+                    
+                    # Add session annotation
+                    mid_time = start_dt + (end_dt - start_dt) / 2
+                    fig.add_annotation(
+                        x=mid_time,
+                        y=session['max_speed'],
+                        text=f"🌪️ {session['duration_minutes']}min<br>{session['avg_speed']}mph avg<br>{quality.title()}",
+                        showarrow=True,
+                        arrowhead=2,
+                        arrowsize=1,
+                        arrowwidth=2,
+                        arrowcolor=color_info['border'],
+                        bgcolor="white",
+                        bordercolor=color_info['border'],
+                        borderwidth=1,
+                        font=dict(size=10)
+                    )
+            
+            # Add wind speed line
+            fig.add_trace(go.Scatter(
+                x=df['datetime_local'],
+                y=df['wind_speed'],
+                mode='lines+markers',
+                name='Wind Speed',
+                line=dict(color='#1f77b4', width=2),
+                marker=dict(size=4),
+                hovertemplate='<b>%{x}</b><br>Wind Speed: %{y:.1f} mph<extra></extra>'
+            ))
+            
+            # Add wind threshold line
+            fig.add_hline(
+                y=ANALYSIS_CONFIG['wind_threshold_mph'],
+                line_dash="dash",
+                line_color="red",
+                annotation_text=f"Wind Threshold ({ANALYSIS_CONFIG['wind_threshold_mph']} mph)"
+            )
+            
+            # Highlight strong wind events with better visibility
+            strong_wind_events = df[df['is_strong_wind_event'] == True]
+            if not strong_wind_events.empty:
+                fig.add_trace(go.Scatter(
+                    x=strong_wind_events['datetime_local'],
+                    y=strong_wind_events['wind_speed'],
+                    mode='markers',
+                    name='Strong Wind Events',
+                    marker=dict(color='red', size=10, symbol='star'),
+                    hovertemplate='<b>STRONG WIND EVENT</b><br>%{x}<br>Wind Speed: %{y:.1f} mph<extra></extra>'
+                ))
+            
+            fig.update_layout(
+                title="Morning Wind Speed Patterns (5-minute intervals)",
+                xaxis_title="Date/Time",
+                yaxis_title="Wind Speed (mph)",
+                height=DISPLAY_CONFIG['chart_height'],
+                hovermode='x unified',
+                showlegend=True
+            )
+            
+            st.plotly_chart(fig, use_container_width=True)
+            
+            # Daily maximum wind speeds with better highlighting
+            daily_stats = df.groupby('date').agg({
+                'wind_speed': ['max', 'mean', 'count']
+            }).round(1)
+            daily_stats.columns = ['max_wind', 'avg_wind', 'count']
+            daily_stats = daily_stats.reset_index()
+            
+            # Add color coding based on average wind for wing foiling
+            daily_stats['color'] = daily_stats['avg_wind'].apply(
+                lambda x: 'red' if x >= 20 else 'orange' if x >= 15 else 'lightblue'
+            )
+            
+            if len(daily_stats) > 1:
+                fig_daily = go.Figure()
+                
+                fig_daily.add_trace(go.Bar(
+                    x=daily_stats['date'],
+                    y=daily_stats['avg_wind'],
+                    name='Daily Avg Wind Speed',
+                    marker_color=daily_stats['color'],
+                    text=daily_stats['avg_wind'],
+                    textposition='auto',
+                    hovertemplate='<b>%{x}</b><br>' +
+                                'Avg Wind: %{y:.1f} mph<br>' +
+                                'Max Wind: %{customdata[0]:.1f} mph<br>' +
+                                'Measurements: %{customdata[1]}<extra></extra>',
+                    customdata=daily_stats[['max_wind', 'count']].values
+                ))
+                
+                fig_daily.add_hline(
+                    y=ANALYSIS_CONFIG['wind_threshold_mph'],
+                    line_dash="dash",
+                    line_color="red",
+                    annotation_text="Wind Threshold"
+                )
+                
+                fig_daily.update_layout(
+                    title={
+                        'text': "Daily Average Morning Wind Speed (Wing Foiling Conditions)<br><sub>Based on 6:00 AM - 8:00 AM measurements</sub>",
+                        'x': 0.5,
+                        'xanchor': 'center'
+                    },
+                    xaxis_title="Date",
+                    yaxis_title="Avg Wind Speed (mph)",
+                    height=300,
+                    showlegend=False
+                )
+                
+                st.plotly_chart(fig_daily, use_container_width=True)
+                
+                # Add a summary table showing the daily stats
+                st.subheader("📊 Daily Morning Wind Summary")
+                
+                # Add color legend focused on wing foiling conditions
+                st.markdown("""
+                **Wing Foiling Conditions (Based on Average Wind):**
+                - 🟥 **Strong Gear Day** (≥20 mph avg): Use smaller wing/board - high wind gear
+                - 🟨 **Perfect Foiling** (15-19 mph avg): Ideal sustained winds for wing foiling  
+                - ⬜ **Too Light** (<15 mph avg): Below minimum for wing foiling
+                """)
+                
+                # Format for display
+                display_stats = daily_stats[['date', 'max_wind', 'avg_wind', 'count']].copy()
+                display_stats.columns = ['Date', 'Max Wind (mph)', 'Avg Wind (mph)', 'Measurements']
+                
+                # Highlight based on AVERAGE wind for wing foiling conditions
+                display_stats = display_stats.style.apply(
+                    lambda row: ['background-color: #ffb3b3; color: #000000; font-weight: bold' if row['Avg Wind (mph)'] >= 20 
+                               else 'background-color: #fff3cd; color: #000000; font-weight: bold' if row['Avg Wind (mph)'] >= 15
+                               else '' for _ in row], axis=1
+                )
+                
+                st.dataframe(display_stats, use_container_width=True)
+                
+                # Add detailed wind pattern analysis
+                self._render_wind_pattern_analysis(daily_stats)
+        
+        else:
+            st.warning("No morning wind data available for visualization")
+            st.info(f"Tried to load data from {start_date} to {end_date}")
+    
+    def _render_wind_pattern_analysis(self, daily_stats):
+        """Render simplified wind pattern overview with link to detailed analysis"""
+        st.subheader("🌪️ Wind Pattern Overview")
+        
+        if len(daily_stats) < 2:
+            st.info("Need at least 2 days of data for wind analysis")
+            return
+        
+        # Basic wind statistics
+        col1, col2, col3 = st.columns(3)
+        
+        with col1:
+            avg_wind = daily_stats['avg_wind'].mean()
+            st.metric("Average Wind Speed", f"{avg_wind:.1f} mph")
+        
+        with col2:
+            max_wind = daily_stats['max_wind'].max()
+            st.metric("Peak Wind Speed", f"{max_wind:.1f} mph")
+        
+        with col3:
+            strong_days = len(daily_stats[daily_stats['avg_wind'] >= 15])
+            st.metric("Strong Wind Days", f"{strong_days}")
+        
+        # Simple trend indicator
+        if len(daily_stats) >= 5:
+            recent_avg = daily_stats.tail(3)['avg_wind'].mean()
+            earlier_avg = daily_stats.head(3)['avg_wind'].mean()
+            
+            if recent_avg > earlier_avg * 1.1:
+                st.success("📈 **Wind Trend**: Increasing wind activity recently")
+            elif recent_avg < earlier_avg * 0.9:
+                st.info("📉 **Wind Trend**: Decreasing wind activity recently")
+            else:
+                st.info("➡️ **Wind Trend**: Stable wind patterns")
+        
+        # Link to detailed analysis
+        st.info("🔗 **For detailed wind pattern analysis**, including wing foiling conditions, wind day classification, and time window comparisons, visit the **Raw Data & Causation** page.")
+        
+        # Show recent best day as teaser
+        if not daily_stats.empty:
+            best_recent = daily_stats.loc[daily_stats['avg_wind'].idxmax()]
+            st.markdown(f"**Recent Best Day**: {best_recent.name} with {best_recent['avg_wind']:.1f} mph average wind")
+
+    def _render_prediction_tracking(self):
+        """Render simple prediction tracking overview with link to detailed analysis"""
+        st.subheader("🔮 Prediction Summary")
+        
+        try:
+            from prediction_tracker import PredictionTracker
+            tracker = PredictionTracker()
+            
+            # Get recent predictions summary
+            recent_predictions = tracker.get_recent_predictions(limit=5)
+            
+            if not recent_predictions.empty:
+                # Simple metrics
+                col1, col2, col3 = st.columns(3)
+                
+                with col1:
+                    total_predictions = len(recent_predictions)
+                    st.metric("Recent Predictions", total_predictions)
+                
+                with col2:
+                    verified_predictions = recent_predictions[recent_predictions['is_verified'] == True]
+                    if len(verified_predictions) > 0:
+                        correct_predictions = verified_predictions[verified_predictions['was_correct'] == True]
+                        accuracy = len(correct_predictions) / len(verified_predictions) * 100
+                        st.metric("Accuracy", f"{accuracy:.1f}%")
+                    else:
+                        st.metric("Accuracy", "Pending")
+                
+                with col3:
+                    latest_date = recent_predictions['prediction_date'].max()
+                    st.metric("Latest Prediction", latest_date)
+                
+                # Link to detailed analysis
+                st.info("🔗 **For detailed atmospheric analysis and enhanced predictions**, visit the Raw Data & Causation page in the sidebar.")
+                
+                # Add simple enhanced prediction preview
+                try:
+                    enhanced_preview = self._get_enhanced_prediction_preview()
+                    if enhanced_preview and 'prediction_score' in enhanced_preview:
+                        st.markdown("##### 🔮 Enhanced Prediction Preview")
+                        
+                        pred_col1, pred_col2 = st.columns(2)
+                        with pred_col1:
+                            score = enhanced_preview['prediction_score']
+                            st.metric("Multi-Factor Score", f"{score:.2f}")
+                        
+                        with pred_col2:
+                            confidence = enhanced_preview.get('confidence', 'Unknown')
+                            st.metric("Confidence", confidence)
+                        
+                        # Simple interpretation
+                        if score >= 0.7:
+                            st.success("🌟 **High probability** of excellent wind conditions")
+                        elif score >= 0.5:
+                            st.warning("🟡 **Moderate probability** of good wind conditions")
+                        elif score >= 0.3:
+                            st.info("🔍 **Low-moderate probability** of decent wind")
+                        else:
+                            st.error("❌ **Low probability** of strong wind development")
+                        
+                        st.caption("Visit Raw Data & Causation page for detailed factor analysis")
+                
+                except Exception as e:
+                    logger.debug(f"Enhanced prediction preview unavailable: {e}")
+                
+            else:
+                st.info("No recent predictions available. Enhanced prediction analysis is available on the Raw Data & Causation page.")
+                
+        except Exception as e:
+            st.warning("Prediction tracking temporarily unavailable. Visit the Raw Data & Causation page for advanced atmospheric analysis.")
+            logger.error(f"Prediction tracking error: {e}")
+
+    def _get_enhanced_prediction_preview(self) -> Optional[Dict]:
+        """Get simplified enhanced prediction preview using multi-factor analysis"""
+        try:
+            from multi_factor_katabatic_analyzer import MultiFactorKatabacticAnalyzer
+            
+            # Initialize multi-factor analyzer
+            multi_analyzer = MultiFactorKatabacticAnalyzer()
+            
+            # Get recent data for prediction
+            end_date = (datetime.now() - timedelta(days=1)).strftime('%Y-%m-%d')
+            start_date = (datetime.now() - timedelta(days=14)).strftime('%Y-%m-%d')
+            
+            # Get comprehensive analysis
+            comprehensive_data = multi_analyzer.get_comprehensive_analysis(start_date, end_date)
+            
+            if comprehensive_data.empty:
+                return {'error': 'No recent data available'}
+            
+            # Get factor correlations
+            correlations = multi_analyzer.compute_factor_correlations(comprehensive_data)
+            
+            if 'summary' not in correlations or not correlations['summary'].get('top_excellent_day_predictors'):
+                return {'error': 'Insufficient correlation data'}
+            
+            # Create simple prediction model
+            model = multi_analyzer.create_prediction_model(comprehensive_data)
+            
+            if 'prediction_score' not in model:
+                return {'error': 'Prediction model unavailable'}
+            
+            # Extract key prediction info
+            prediction_score = model['prediction_score']
+            factors_used = len(model.get('factors', []))
+            
+            # Determine confidence based on data quality and factors
+            if factors_used >= 5 and len(comprehensive_data) >= 10:
+                confidence = 'HIGH'
+            elif factors_used >= 3 and len(comprehensive_data) >= 5:
+                confidence = 'MEDIUM'
+            else:
+                confidence = 'LOW'
+            
+            return {
+                'prediction_score': prediction_score,
+                'confidence': confidence,
+                'factors_analyzed': factors_used,
+                'data_points': len(comprehensive_data),
+                'model_type': 'Multi-Factor Analysis'
+            }
+            
+        except ImportError:
+            logger.debug("Multi-factor analyzer not available")
+            return {'error': 'Enhanced prediction module not available'}
+        except Exception as e:
+            logger.debug(f"Enhanced prediction error: {e}")
+            return {'error': str(e)}
+
+    def _render_analysis_navigation(self):
+        """Render navigation to specialized analysis pages"""
+        st.subheader("🔬 Advanced Analysis")
+        
+        st.markdown("""
+        This dashboard provides essential overview and data management. For comprehensive analysis, visit our specialized pages:
+        """)
+        
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            st.markdown("### 📊 Raw Data & Causation")
+            st.markdown("""
+            **Comprehensive wind and weather analysis:**
+            - 🌪️ Wind day classification & patterns
+            - 🏔️ NOAA weather station correlations
+            - 🌡️ Multi-factor atmospheric analysis
+            - 🎯 Enhanced prediction modeling
+            - 📈 Factor correlation analysis
+            """)
+            
+            if st.button("📊 Open Raw Data & Causation", type="primary", use_container_width=True):
+                st.info("Navigate to **Raw Data & Causation** in the sidebar →")
+        
+        with col2:
+            st.markdown("### 🔍 Additional Analysis")
+            st.markdown("""
+            **Other specialized analysis available:**
+            - 📈 Historical trend analysis
+            - 🌤️ Weather pattern insights
+            - 📊 Data quality monitoring
+            - 🎯 Prediction verification
+            - 📋 Export capabilities
+            """)
+            
+            st.info("More analysis pages available in the sidebar navigation")
+        
+        # Quick insights
+        st.markdown("### 💡 Quick Insights")
+        try:
+            # Show basic current status without complex weather analysis
+            from database import WindDatabase
+            db = WindDatabase()
+            
+            # Get basic recent data
+            today = datetime.now().strftime('%Y-%m-%d')
+            week_ago = (datetime.now() - timedelta(days=7)).strftime('%Y-%m-%d')
+            
+            recent_data = db.get_wind_data(week_ago, today, morning_only=True)
+            
+            if not recent_data.empty:
+                strong_events = recent_data['is_strong_wind_event'].sum()
+                avg_wind = recent_data['wind_speed'].mean()
+                
+                col1, col2, col3 = st.columns(3)
+                
+                with col1:
+                    st.metric("7-Day Strong Events", f"{strong_events}")
+                
+                with col2:
+                    st.metric("7-Day Avg Wind", f"{avg_wind:.1f} mph")
+                
+                with col3:
+                    flyable_minutes = strong_events * 5
+                    st.metric("Strong Wind Minutes", f"{flyable_minutes}")
+                
+                if strong_events > 0:
+                    st.success("🌪️ Recent strong wind activity detected!")
+                else:
+                    st.info("🍃 Light wind conditions recently")
+            
+        except Exception as e:
+            st.info("Visit the Raw Data & Causation page for detailed wind analysis")
+
+    def _render_enhanced_analysis_alerts(self):
+        """Render enhanced analysis with early warning alerts"""
+        try:
+            from weather_analysis_summary import WeatherAnalysisSummary
+            
+            # Get enhanced analysis
+            analyzer = WeatherAnalysisSummary()
+            enhanced_analysis = analyzer.get_enhanced_katabatic_analysis()
+            
+            if 'error' in enhanced_analysis:
+                st.warning(f"⚠️ Enhanced analysis unavailable: {enhanced_analysis['error']}")
+                return
+            
+            st.markdown("### 🚨 Enhanced Analysis & Early Warning System")
+            
+            # Overall Assessment
+            overall = enhanced_analysis.get('overall_assessment', {})
+            confidence = overall.get('overall_confidence', 'unknown')
+            recommendation = overall.get('session_recommendation', 'unknown')
+            success_prob = overall.get('success_probability', 0)
+            
+            # Main alert banner
+            alert_container = st.container()
+            with alert_container:
+                if recommendation == 'not_recommended':
+                    st.error(f"🚫 **SESSION NOT RECOMMENDED** ({success_prob:.0f}% success probability)")
+                elif recommendation == 'high_risk_session':
+                    st.warning(f"⚠️ **HIGH RISK SESSION** ({success_prob:.0f}% success probability)")
+                elif recommendation == 'proceed_with_caution':
+                    st.warning(f"🟡 **PROCEED WITH CAUTION** ({success_prob:.0f}% success probability)")
+                else:
+                    st.success(f"✅ **SESSION RECOMMENDED** ({success_prob:.0f}% success probability)")
+            
+            # Analysis breakdown in columns
+            analysis_col1, analysis_col2, analysis_col3 = st.columns(3)
+            
+            with analysis_col1:
+                st.markdown("#### 📊 Base Analysis")
+                base = enhanced_analysis.get('base_katabatic_score', {})
+                base_score = base.get('score', 0)
+                st.metric("Katabatic Score", f"{base_score}/10")
+                
+            with analysis_col2:
+                st.markdown("#### 🌤️ Synoptic Interference")
+                synoptic = enhanced_analysis.get('synoptic_interference', {})
+                risk_level = synoptic.get('risk_level', 'unknown')
+                risk_score = synoptic.get('risk_score', 0)
+                
+                if risk_level == 'high':
+                    st.error(f"HIGH ({risk_score:.0f}%)")
+                elif risk_level == 'moderate':
+                    st.warning(f"MODERATE ({risk_score:.0f}%)")
+                else:
+                    st.success(f"LOW ({risk_score:.0f}%)")
+            
+            with analysis_col3:
+                st.markdown("#### ⏰ Morning Sustainability")
+                sustainability = enhanced_analysis.get('morning_sustainability', {})
+                sust_score = sustainability.get('sustainability_score', 0)
+                duration = sustainability.get('expected_duration', 'unknown')
+                
+                if sust_score >= 70:
+                    st.success(f"{sust_score:.0f}% ({duration})")
+                elif sust_score >= 50:
+                    st.warning(f"{sust_score:.0f}% ({duration})")
+                else:
+                    st.error(f"{sust_score:.0f}% ({duration})")
+            
+            # Key Risks
+            risks = overall.get('key_risks', [])
+            if risks:
+                st.markdown("#### ⚠️ Key Risks Identified")
+                for risk in risks:
+                    st.warning(f"• {risk}")
+            
+            # Recommended Actions
+            actions = overall.get('recommended_actions', [])
+            if actions:
+                st.markdown("#### 💡 Recommended Actions")
+                for action in actions:
+                    if 'avoid' in action.lower() or 'not' in action.lower():
+                        st.error(f"🚫 {action}")
+                    elif 'caution' in action.lower() or 'short' in action.lower():
+                        st.warning(f"⚠️ {action}")
+                    else:
+                        st.info(f"📋 {action}")
+            
+            # Morning Monitoring Status (if during critical hours)
+            morrison_now = get_morrison_now()
+            if 4 <= morrison_now.hour <= 8:
+                self._render_morning_monitoring_status()
+                
+        except Exception as e:
+            st.warning(f"⚠️ Enhanced analysis temporarily unavailable: {str(e)}")
+    
+    def _render_morning_monitoring_status(self):
+        """Render real-time morning monitoring status during critical hours"""
+        try:
+            from morning_transition_monitor import MorningTransitionMonitor
+            
+            monitor = MorningTransitionMonitor()
+            analysis = monitor.monitor_current_conditions()
+            
+            if not analysis.get('monitoring_active'):
+                return
+            
+            st.markdown("#### 🔍 **LIVE MORNING MONITORING**")
+            
+            # Quick status summary
+            summary = monitor.get_monitoring_summary(analysis)
+            st.info(f"**Current Status:** {summary}")
+            
+            # Detailed monitoring in expandable section
+            with st.expander("📊 **Detailed Morning Analysis**", expanded=True):
+                pattern_health = analysis.get('pattern_health', {})
+                alerts = analysis.get('degradation_alerts', [])
+                forecast = analysis.get('sustainability_forecast', {})
+                abort_signals = analysis.get('abort_signals', [])
+                
+                # Pattern health metrics
+                health_col1, health_col2, health_col3 = st.columns(3)
+                
+                with health_col1:
+                    status = pattern_health.get('status', 'unknown')
+                    speed = pattern_health.get('current_speed', 0)
+                    st.metric("Pattern Status", status.upper())
+                    st.metric("Current Speed", f"{speed:.1f} mph")
+                
+                with health_col2:
+                    direction = pattern_health.get('current_direction', 0)
+                    trend = pattern_health.get('speed_trend', 0)
+                    st.metric("Wind Direction", f"{direction:.0f}°")
+                    st.metric("Speed Trend", f"{trend:+.1f} mph/hr")
+                
+                with health_col3:
+                    outlook = forecast.get('next_hour_outlook', 'unknown')
+                    sust_score = forecast.get('sustainability_score', 0)
+                    st.metric("Next Hour Outlook", outlook.replace('_', ' ').title())
+                    st.metric("Sustainability", f"{sust_score}%")
+                
+                # Critical alerts
+                if abort_signals:
+                    st.error("🚨 **ABORT SIGNALS DETECTED**")
+                    for signal in abort_signals:
+                        st.error(f"• {signal}")
+                
+                # Degradation alerts
+                if alerts:
+                    st.warning("⚠️ **DEGRADATION ALERTS**")
+                    for alert in alerts:
+                        severity = alert.get('severity', 'unknown')
+                        message = alert.get('message', '')
+                        if severity == 'high':
+                            st.error(f"🔴 {message}")
+                        else:
+                            st.warning(f"🟡 {message}")
+                
+                # Session end prediction
+                session_end = forecast.get('session_end_prediction')
+                if session_end:
+                    st.warning(f"⏰ **Predicted session end:** {session_end}")
+                
+        except Exception as e:
+            st.warning(f"⚠️ Morning monitoring temporarily unavailable: {str(e)}")
+
+    # ...existing code...
+def main():
+    """Main application entry point"""
+    dashboard = WindAnalyzerDashboard()
+    dashboard.run()
+
+if __name__ == "__main__":
+    main()
