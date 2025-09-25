@@ -8,6 +8,14 @@ Focused, project-specific guidance for automated coding agents. Keep changes min
 4. Keep morning logic authoritative in `ANALYSIS_CONFIG` (threshold, hour window). Duplicate constants are a bug—import from `config.py`.
 5. Favor incremental DB migrations inside `_init_database()` (pattern already used). Never drop columns; add + backfill.
 
+### Katabatic Wind Physics (CRITICAL - Never Confuse This)
+**Katabatic winds require HIGHER elevation to be COLDER than lower elevation.**
+- Cold dense air at higher elevation flows downhill to lower elevation
+- Normal temperature gradient (colder with altitude) = GOOD for katabatic winds
+- Temperature inversion (warmer with altitude) = BAD for katabatic winds
+- Evergreen (7200ft) should be colder than Morrison (5500ft) for optimal katabatic conditions
+- Temperature difference calculation: Evergreen - Morrison (negative values = good katabatic potential)
+
 ### Architecture Snapshot
 Data Flow: Ecowitt API (`data_collector.py`) → normalized records → SQLite (`database.py`) → analysis (`analyzer.py`, `session_analyzer.py`) → presentation (`app.py` Streamlit). Prediction + verification tables: `katabatic_predictions`, `prediction_verifications`; sustained wind sessions: `wind_sessions`.
 Key Tables (minimal subset): `wind_data` (primary measurements + flags), `wind_sessions`, `katabatic_predictions`, `prediction_verifications`.

@@ -251,8 +251,8 @@ class SimplifiedWindAnalyzerDashboard:
         """Render detailed atmospheric factor analysis explaining why conditions are favorable/unfavorable"""
         
         if st.checkbox("🔍 Show Detailed Factor Analysis", key="factor_analysis_toggle"):
-            st.markdown("### 🌡️ Atmospheric Factor Analysis")
-            st.caption("Understanding why conditions are favorable or unfavorable")
+            st.markdown("### 🌡️ Key Atmospheric Factors")
+            st.caption("Current conditions and how they affect wind development")
             
             try:
                 # Get the factor analysis details
@@ -274,82 +274,285 @@ class SimplifiedWindAnalyzerDashboard:
                         top_predictors = correlations.get('summary', {}).get('top_excellent_day_predictors', [])[:5]
                         current_conditions = self._get_current_atmospheric_conditions()
                 
+                # Show Morrison vs Evergreen Temperature Analysis First
+                self._render_temperature_differential_analysis(current_conditions)
+                
+                st.markdown("---")
+                
                 if top_predictors:
-                    st.markdown("#### 🎯 Key Atmospheric Factors")
+                    st.markdown("#### 🎯 Key Predictive Factors")
+                    st.caption("How current atmospheric conditions relate to successful wind events")
                     
-                    for i, predictor in enumerate(top_predictors, 1):
-                        factor_name = predictor['factor']
-                        correlation = predictor['correlation']
-                        strength = predictor.get('strength', 'unknown')
-                        
-                        # Create expandable section for each factor
-                        with st.expander(f"{i}. {factor_name.replace('_', ' ').title()} (r={correlation:.3f}, {strength})"):
-                            
-                            # Factor description
-                            factor_description = self._get_factor_description(factor_name)
-                            st.markdown(f"**What it measures:** {factor_description}")
-                            
-                            # Current value
-                            current_value = current_conditions.get(factor_name, 'No data available')
-                            if current_value != 'No data available':
-                                st.metric("Current Value", f"{current_value:.2f}" if isinstance(current_value, (int, float)) else str(current_value))
-                            else:
-                                st.warning("❌ **No current data available** - This factor cannot be evaluated")
-                            
-                            # Correlation explanation
-                            if correlation > 0:
-                                st.info(f"💡 **Positive correlation (+{correlation:.3f})**: Higher values = Better wind conditions")
-                            else:
-                                st.info(f"💡 **Negative correlation ({correlation:.3f})**: Lower values = Better wind conditions")
-                            
-                            # Factor impact explanation
-                            self._explain_factor_impact(factor_name, current_value, correlation)
+                    # Create tabs for better organization
+                    tabs = st.tabs(["🌡️ Temperature", "🌬️ Atmospheric", "🔄 Pressure", "☁️ Synoptic"])
+                    
+                    # Categorize factors
+                    temp_factors = [p for p in top_predictors if any(temp_word in p['factor'] for temp_word in ['temp', 'cooling', 'elevation', 'gradient'])]
+                    atmos_factors = [p for p in top_predictors if any(atm_word in p['factor'] for atm_word in ['stability', 'dewpoint', 'radiative', 'humidity'])]
+                    pressure_factors = [p for p in top_predictors if any(press_word in p['factor'] for press_word in ['pressure', 'gradient'])]
+                    synoptic_factors = [p for p in top_predictors if any(syn_word in p['factor'] for syn_word in ['pattern', 'katabatic', 'synoptic'])]
+                    
+                    # Temperature factors tab
+                    with tabs[0]:
+                        if temp_factors:
+                            self._render_factor_category(temp_factors, current_conditions, "Temperature & Cooling")
+                        else:
+                            st.info("No significant temperature factors in current analysis")
+                    
+                    # Atmospheric factors tab
+                    with tabs[1]:
+                        if atmos_factors:
+                            self._render_factor_category(atmos_factors, current_conditions, "Atmospheric Stability")
+                        else:
+                            st.info("No significant atmospheric stability factors in current analysis")
+                    
+                    # Pressure factors tab
+                    with tabs[2]:
+                        if pressure_factors:
+                            self._render_factor_category(pressure_factors, current_conditions, "Pressure Gradients")
+                        else:
+                            st.info("No significant pressure gradient factors in current analysis")
+                    
+                    # Synoptic factors tab
+                    with tabs[3]:
+                        if synoptic_factors:
+                            self._render_factor_category(synoptic_factors, current_conditions, "Synoptic Patterns")
+                        else:
+                            st.info("No significant synoptic pattern factors in current analysis")
                 
-                # Summary of missing data impact
-                missing_factors = len([p for p in top_predictors if p['factor'] not in current_conditions])
-                if missing_factors > 0:
-                    st.warning(f"⚠️ **Data Limitation**: {missing_factors} of {len(top_predictors)} key factors have no current data, reducing prediction accuracy")
-                
-                # Recommendations for improvement
-                st.markdown("#### 💡 Recommendations")
-                
-                category = prediction.get('category', 'unknown')
-                if category == 'poor':
-                    st.markdown("""
-                    **For current poor conditions:**
-                    - 🌡️ **Temperature**: Look for stronger overnight cooling (Evergreen colder than Morrison)
-                    - 🔍 **Check trends**: Visit Raw Data & Causation page for recent temperature differential patterns
-                    - ⏰ **Timing**: Conditions may improve overnight - check again in early morning
-                    - 📊 **Historical context**: Review past excellent days to understand optimal factor ranges
-                    """)
-                elif category == 'marginal':
-                    st.markdown("""
-                    **For marginal conditions:**
-                    - 🎯 **Monitor closely**: Some factors are favorable, watch for improvement
-                    - 🌡️ **Temperature development**: Track overnight cooling evolution
-                    - 🔄 **Check updates**: Conditions may change rapidly in transitional periods
-                    """)
+                # Summary and recommendations
+                st.markdown("---")
+                self._render_atmospheric_recommendations(prediction, current_conditions)
                 
             except Exception as e:
                 st.error(f"Factor analysis error: {e}")
                 st.info("Visit the Raw Data & Causation page for detailed atmospheric analysis")
     
+    
+    def _render_temperature_differential_analysis(self, current_conditions: Dict):
+        """Render Morrison vs Evergreen temperature differential analysis"""
+        st.markdown("#### 🌡️ Morrison vs Evergreen Temperature Analysis")
+        st.caption("How overnight cooling between elevations affects katabatic wind development")
+        
+        # Data source warning
+        if abs(current_conditions.get('morrison_overnight_cooling_c', 0) - current_conditions.get('evergreen_overnight_cooling_c', 0)) < 0.1:
+            st.warning("""
+            ⚠️ **Data Quality Notice**: Visual Crossing API shows nearly identical cooling rates for both locations. 
+            For more accurate temperature differential analysis, check the **Raw Temperature Data** page in the sidebar 
+            which compares API data with Weather Channel forecasts.
+            """)
+        
+        # Key temperature metrics
+        col1, col2, col3 = st.columns(3)
+        
+        with col1:
+            morrison_cooling = current_conditions.get('morrison_overnight_cooling_c', 0)
+            if morrison_cooling != 0:
+                st.metric(
+                    "Morrison Cooling", 
+                    f"{abs(morrison_cooling):.1f}°C",
+                    delta="Overnight drop",
+                    help="How much Morrison temperature dropped overnight"
+                )
+            else:
+                st.metric("Morrison Cooling", "No data")
+        
+        with col2:
+            evergreen_cooling = current_conditions.get('evergreen_overnight_cooling_c', 0)
+            if evergreen_cooling != 0:
+                st.metric(
+                    "Evergreen Cooling", 
+                    f"{abs(evergreen_cooling):.1f}°C",
+                    delta="Overnight drop",
+                    help="How much Evergreen temperature dropped overnight"
+                )
+            else:
+                st.metric("Evergreen Cooling", "No data")
+        
+        with col3:
+            temp_diff = current_conditions.get('mean_elevation_temp_diff_c', 0)
+            if temp_diff != 0:
+                delta_text = "Morrison warmer" if temp_diff > 0 else "Evergreen warmer"
+                st.metric(
+                    "Temperature Difference", 
+                    f"{abs(temp_diff):.1f}°C",
+                    delta=delta_text,
+                    help="Difference between Morrison and Evergreen temperatures"
+                )
+            else:
+                st.metric("Temperature Difference", "No data")
+        
+        # Temperature range comparison
+        morrison_max = current_conditions.get('morrison_max_temp_f', 0)
+        morrison_min = current_conditions.get('morrison_min_temp_f', 0)
+        evergreen_max = current_conditions.get('evergreen_max_temp_f', 0)
+        evergreen_min = current_conditions.get('evergreen_min_temp_f', 0)
+        
+        if morrison_max and evergreen_max:
+            st.markdown("**📊 Temperature Ranges (Visual Crossing API):**")
+            col_a, col_b = st.columns(2)
+            with col_a:
+                st.info(f"**Morrison**: {morrison_max:.0f}°F → {morrison_min:.0f}°F ({morrison_max-morrison_min:.0f}°F drop)")
+            with col_b:
+                st.info(f"**Evergreen**: {evergreen_max:.0f}°F → {evergreen_min:.0f}°F ({evergreen_max-evergreen_min:.0f}°F drop)")
+        
+        # Temperature inversion analysis
+        if current_conditions.get('temperature_inversion_strength_c', 0) > 0:
+            inversion_strength = current_conditions['temperature_inversion_strength_c']
+            inversion_prob = current_conditions.get('temperature_inversion_probability', 0) * 100
+            
+            if inversion_strength > 3:
+                st.success(f"🟢 **Strong Temperature Inversion**: {inversion_strength:.1f}°C difference ({inversion_prob:.0f}% probability) - Excellent for katabatic winds")
+            elif inversion_strength > 1.5:
+                st.info(f"🟡 **Moderate Temperature Inversion**: {inversion_strength:.1f}°C difference ({inversion_prob:.0f}% probability) - Good for katabatic winds")
+            else:
+                st.warning(f"🟠 **Weak Temperature Inversion**: {inversion_strength:.1f}°C difference ({inversion_prob:.0f}% probability) - Limited katabatic potential")
+        else:
+            st.error("🔴 **No Temperature Inversion Detected** - Poor conditions for katabatic winds")
+        
+        # Link to detailed analysis
+        st.markdown("🔍 **Check the 'Raw Temperature Data' page in the sidebar for detailed comparison →**")
+    
+    def _render_factor_category(self, factors: List[Dict], current_conditions: Dict, category_name: str):
+        """Render a category of atmospheric factors"""
+        
+        for i, predictor in enumerate(factors, 1):
+            factor_name = predictor['factor']
+            correlation = predictor['correlation']
+            data_coverage = predictor.get('data_coverage_pct', 0)
+            
+            # Determine correlation strength in plain language
+            abs_corr = abs(correlation)
+            if abs_corr >= 0.5:
+                strength_label = "Very Strong"
+                strength_color = "green"
+            elif abs_corr >= 0.3:
+                strength_label = "Strong"  
+                strength_color = "blue"
+            elif abs_corr >= 0.15:
+                strength_label = "Moderate"
+                strength_color = "orange"
+            else:
+                strength_label = "Weak"
+                strength_color = "red"
+            
+            # Create expandable section for each factor
+            with st.expander(f"{factor_name.replace('_', ' ').title()}", expanded=False):
+                
+                # Factor description
+                factor_description = self._get_factor_description(factor_name)
+                st.markdown(f"**What it measures:** {factor_description}")
+                
+                # Current value and correlation info side by side
+                col1, col2 = st.columns(2)
+                
+                with col1:
+                    current_value = current_conditions.get(factor_name, None)
+                    if current_value is not None and current_value != 'No data available':
+                        # Format value appropriately
+                        if isinstance(current_value, (int, float)):
+                            if abs(current_value) >= 100:
+                                value_str = f"{current_value:.0f}"
+                            elif abs(current_value) >= 10:
+                                value_str = f"{current_value:.1f}"
+                            else:
+                                value_str = f"{current_value:.2f}"
+                        else:
+                            value_str = str(current_value)
+                        
+                        st.metric("Current Value", value_str)
+                    else:
+                        st.warning("No current data")
+                
+                with col2:
+                    # Correlation info
+                    direction = "Higher values help" if correlation > 0 else "Lower values help"
+                    st.metric("Predictive Power", strength_label, delta=f"r={correlation:.3f}")
+                    st.caption(f"{direction} wind development")
+                
+                # Data quality indicator
+                if data_coverage < 70:
+                    st.warning(f"⚠️ Limited data coverage ({data_coverage:.0f}% of days)")
+                elif data_coverage < 90:
+                    st.info(f"ℹ️ Good data coverage ({data_coverage:.0f}% of days)")
+                else:
+                    st.success(f"✅ Excellent data coverage ({data_coverage:.0f}% of days)")
+                
+                # Factor impact explanation if current value is available
+                if current_value is not None and current_value != 'No data available':
+                    self._explain_factor_impact(factor_name, current_value, correlation)
+    
+    def _render_atmospheric_recommendations(self, prediction: Dict, current_conditions: Dict):
+        """Render atmospheric recommendations based on current conditions"""
+        st.markdown("#### 💡 Atmospheric Insights & Recommendations")
+        
+        category = prediction.get('category', 'unknown')
+        
+        # Temperature-specific recommendations
+        if current_conditions.get('temperature_inversion_strength_c', 0) > 0:
+            inversion_strength = current_conditions['temperature_inversion_strength_c']
+            if inversion_strength > 3:
+                st.success("🌡️ **Temperature conditions are excellent** - Strong temperature inversion supporting katabatic flow")
+            elif inversion_strength > 1.5:
+                st.info("🌡️ **Temperature conditions are good** - Moderate inversion should support some katabatic activity")
+            else:
+                st.warning("🌡️ **Temperature conditions are marginal** - Weak inversion may limit wind development")
+        else:
+            st.error("🌡️ **Temperature conditions are poor** - No temperature inversion detected")
+        
+        # Overall recommendations based on category
+        if category == 'excellent':
+            st.success("""
+            🎯 **Excellent Conditions Detected**
+            - All key atmospheric factors are aligned for strong katabatic winds
+            - Best wind development expected between 2:00-6:00 AM
+            - Monitor for peak intensity around 4:00 AM
+            """)
+        elif category == 'good':
+            st.info("""
+            🎯 **Good Conditions Present**
+            - Most atmospheric factors support wind development
+            - Moderate katabatic activity expected
+            - Check for gradual strengthening overnight
+            """)
+        elif category == 'marginal':
+            st.warning("""
+            🎯 **Marginal Conditions**
+            - Some favorable factors but not optimal alignment
+            - Limited wind development possible
+            - Monitor for changes as night progresses
+            """)
+        else:
+            st.error("""
+            🎯 **Poor Conditions**
+            - Atmospheric factors do not support katabatic development
+            - Strong wind events unlikely
+            - Wait for better atmospheric alignment
+            """)
+        
+        # Additional insights
+        st.markdown("**🔍 For detailed analysis**, visit the [Raw Data & Causation](Raw_Data_Causation) page")
+
     def _get_factor_description(self, factor_name: str) -> str:
         """Get human-readable description of atmospheric factors"""
         
         descriptions = {
-            'evergreen_overnight_cooling_c': 'Overnight temperature drop at Evergreen station (higher elevation). Strong cooling creates temperature inversions.',
-            'katabatic_potential_score': 'Overall atmospheric potential for katabatic wind development based on synoptic patterns.',
-            'pattern_confidence': 'Confidence level in current synoptic pattern analysis and katabatic potential assessment.',
-            'atmospheric_stability_index': 'Measure of atmospheric stability. Higher values indicate more stable conditions that support katabatic flows.',
-            'avg_pressure_gradient_mb': 'Average pressure gradient between stations. Positive gradients support downslope flow.',
-            'overnight_cooling_efficiency': 'How efficiently the atmosphere cools overnight through radiative processes.',
-            'mean_elevation_temp_diff_c': 'Average temperature difference between high and low elevation stations.',
-            'overnight_elevation_diff_mean': 'Mean overnight temperature difference between elevation stations.',
-            'elevation_gradient_c_per_1000ft': 'Temperature change per 1000 feet of elevation - indicates inversion strength.',
-            'dewpoint_depression_avg_c': 'Difference between temperature and dewpoint - indicates atmospheric dryness.',
-            'radiative_cooling_potential': 'Atmospheric potential for radiative cooling based on humidity and cloud cover.',
-            'moisture_stability_score': 'Atmospheric moisture stability that affects cooling efficiency.'
+            'evergreen_overnight_cooling_c': 'How much Evergreen (high elevation) cooled overnight. Negative values show temperature drop. Stronger cooling (more negative) creates better temperature inversions.',
+            'morrison_overnight_cooling_c': 'How much Morrison (low elevation) cooled overnight. Negative values show temperature drop. Compare with Evergreen to assess differential cooling.',
+            'katabatic_potential_score': 'Overall atmospheric potential for katabatic wind development based on synoptic patterns. Values 0-1, higher is better.',
+            'pattern_confidence': 'Confidence level in current synoptic pattern analysis and katabatic potential assessment. Values 0-1, higher means more reliable.',
+            'atmospheric_stability_index': 'Atmospheric stability measure. Values 0-1. Higher values indicate more stable conditions that support katabatic flows.',
+            'avg_pressure_gradient_mb': 'Average pressure gradient between Morrison and Evergreen. Positive gradients support downslope (katabatic) flow.',
+            'overnight_cooling_efficiency': 'How efficiently the atmosphere cools overnight through radiative processes. Values 0-1, higher is better.',
+            'mean_elevation_temp_diff_c': 'Morrison minus Evergreen temperature difference. Negative values mean Evergreen is colder (good for katabatic winds).',
+            'overnight_elevation_diff_mean': 'Average overnight temperature difference between Morrison and Evergreen. Negative values indicate temperature inversion.',
+            'elevation_gradient_c_per_1000ft': 'Temperature change per 1000 feet of elevation. Negative values indicate temperature inversion (colder at higher elevation).',
+            'dewpoint_depression_avg_c': 'Difference between temperature and dewpoint. Higher values indicate drier air, better for radiative cooling.',
+            'radiative_cooling_potential': 'Atmospheric potential for radiative cooling based on humidity and cloud cover. Values 0-1, higher is better.',
+            'moisture_stability_score': 'Atmospheric moisture stability that affects cooling efficiency. Values 0-1, higher indicates more stable moisture conditions.',
+            'temperature_inversion_strength_c': 'Strength of temperature inversion between Morrison and Evergreen. Higher values indicate stronger inversions.',
+            'temperature_inversion_probability': 'Probability (0-1) that a temperature inversion will develop or persist.',
+            'differential_cooling_advantage_c': 'How much more Evergreen cools compared to Morrison. Negative values are favorable for katabatic winds.'
         }
         
         return descriptions.get(factor_name, f'Atmospheric factor: {factor_name.replace("_", " ").title()}')
@@ -515,7 +718,7 @@ class SimplifiedWindAnalyzerDashboard:
         return conditions
     
     def _calculate_enhanced_score(self, top_predictors: List[Dict], conditions: Dict) -> float:
-        """Calculate enhanced prediction score based on top predictors and current conditions"""
+        """Calculate enhanced prediction score based on top predictors and current conditions (CORRECTED)"""
         
         if not top_predictors or not conditions:
             return 0.0
@@ -523,31 +726,102 @@ class SimplifiedWindAnalyzerDashboard:
         total_weight = 0
         weighted_score = 0
         
+        # Add explicit weight for key katabatic temperature factors (even if not in top predictors)
+        key_temp_factors = {
+            'temperature_inversion_category': 0.4,  # High weight for corrected temperature analysis
+            'mean_elevation_temp_diff_c': 0.3,
+            'temperature_inversion_probability': 0.3,
+            'excellent_katabatic_hours': 0.2
+        }
+        
+        # Score key temperature factors using correct katabatic physics
+        for factor, weight in key_temp_factors.items():
+            if factor in conditions:
+                value = conditions[factor]
+                factor_score = self._score_katabatic_factor(factor, value)
+                
+                if factor_score is not None:
+                    weighted_score += factor_score * weight
+                    total_weight += weight
+                    logger.debug(f"Katabatic factor {factor}: value={value}, score={factor_score:.3f}, weight={weight}")
+        
+        # Score historical top predictors
         for predictor in top_predictors:
             factor_name = predictor['factor']
             correlation = predictor['correlation']
             
+            # Skip if already scored as key temperature factor
+            if factor_name in key_temp_factors:
+                continue
+            
             if factor_name in conditions:
-                # Simple scoring based on correlation strength and factor availability
-                factor_weight = abs(correlation)
-                factor_score = 0.5  # Neutral score when factor is available
-                
-                # Adjust score based on correlation direction and value if possible
+                factor_weight = abs(correlation) * 0.1  # Reduced weight for historical predictors
                 factor_value = conditions[factor_name]
-                if pd.notna(factor_value):
-                    # Normalize to 0-1 scale (simple approach)
-                    if correlation > 0:
-                        factor_score = min(1.0, max(0.0, (factor_value + 10) / 20))  # Rough normalization
-                    else:
-                        factor_score = min(1.0, max(0.0, (10 - factor_value) / 20))  # Inverse for negative correlation
                 
-                weighted_score += factor_score * factor_weight
-                total_weight += factor_weight
+                if pd.notna(factor_value):
+                    # Improved scoring for general factors
+                    if isinstance(factor_value, (int, float)):
+                        if correlation > 0:
+                            # For positive correlation, higher values are better
+                            factor_score = min(1.0, max(0.0, (factor_value * 0.5 + 0.5)))
+                        else:
+                            # For negative correlation, lower values are better
+                            factor_score = min(1.0, max(0.0, (0.5 - factor_value * 0.1)))
+                    else:
+                        factor_score = 0.5  # Neutral for non-numeric
+                    
+                    weighted_score += factor_score * factor_weight
+                    total_weight += factor_weight
         
-        if total_weight > 0:
-            return weighted_score / total_weight
-        else:
-            return 0.0
+        final_score = weighted_score / total_weight if total_weight > 0 else 0.0
+        logger.info(f"Enhanced prediction score: {final_score:.3f} (total_weight: {total_weight:.3f})")
+        return final_score
+    
+    def _score_katabatic_factor(self, factor_name: str, value) -> Optional[float]:
+        """Score individual katabatic factors using correct physics"""
+        
+        if value is None or pd.isna(value):
+            return None
+            
+        if factor_name == 'temperature_inversion_category':
+            category_scores = {
+                'excellent': 1.0,
+                'good': 0.8,
+                'moderate': 0.6,
+                'marginal': 0.4,
+                'poor': 0.2,
+                'none': 0.1
+            }
+            return category_scores.get(value, 0.5)
+            
+        elif factor_name == 'mean_elevation_temp_diff_c':
+            # CORRECT: More negative = better for katabatic (Evergreen colder than Morrison)
+            if isinstance(value, (int, float)):
+                if value < -3.0:
+                    return 1.0  # Excellent gradient
+                elif value < -1.5:
+                    return 0.8  # Good gradient
+                elif value < -0.5:
+                    return 0.6  # Moderate gradient
+                elif value < 1.0:
+                    return 0.4  # Marginal
+                else:
+                    return 0.2  # Poor (temperature inversion)
+            return None
+            
+        elif factor_name == 'temperature_inversion_probability':
+            # Probability values are already 0-1, use directly
+            if isinstance(value, (int, float)):
+                return min(1.0, max(0.0, value))
+            return None
+            
+        elif factor_name == 'excellent_katabatic_hours':
+            # More excellent hours = better score
+            if isinstance(value, (int, float)):
+                return min(1.0, value / 15.0)  # Normalize against 15 total hours
+            return None
+            
+        return None
     
     def _format_enhanced_prediction_result(self, score: float, predictors: List[Dict], conditions: Dict) -> Dict:
         """Format enhanced prediction result for display"""

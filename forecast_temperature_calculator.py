@@ -120,80 +120,98 @@ class ForecastTemperatureDifferentialCalculator:
     
     def calculate_temperature_inversion_potential(self, target_date: Optional[str] = None) -> Dict:
         """
-        Calculate probability of temperature inversion development from forecast
+        Calculate katabatic temperature gradient potential from forecast (CORRECTED)
         
         Args:
             target_date: Date string (YYYY-MM-DD) or None for tonight
             
         Returns:
-            Dict with inversion potential metrics
+            Dict with katabatic gradient potential metrics
         """
         try:
-            cooling_metrics = self.calculate_overnight_cooling_forecast(target_date)
+            # Get detailed overnight forecast with hourly data
+            overnight_forecast = self.forecast_collector.get_overnight_forecast(target_date)
             
-            if not cooling_metrics:
+            if not overnight_forecast or 'locations' not in overnight_forecast:
+                logger.warning("No overnight forecast data available for katabatic analysis")
                 return {}
             
-            # Temperature inversion indicators
-            inversion_metrics = {}
+            locations = overnight_forecast['locations']
+            morrison_hours = locations.get('morrison', {}).get('hours', [])
+            evergreen_hours = locations.get('evergreen', {}).get('hours', [])
             
-            # Check if Evergreen gets colder than Morrison (inversion condition)
-            if 'evergreen_min_temp_f' in cooling_metrics and 'morrison_min_temp_f' in cooling_metrics:
-                evergreen_min = cooling_metrics['evergreen_min_temp_f']
-                morrison_min = cooling_metrics['morrison_min_temp_f']
-                
-                # Temperature inversion strength (Evergreen colder = positive inversion)
-                inversion_strength_c = (morrison_min - evergreen_min) * 5/9
-                
-                # Inversion probability based on temperature difference
-                if inversion_strength_c > 2.0:
-                    inversion_probability = 0.9  # Very likely
-                    inversion_category = 'strong'
-                elif inversion_strength_c > 1.0:
-                    inversion_probability = 0.7  # Likely
-                    inversion_category = 'moderate'
-                elif inversion_strength_c > 0.0:
-                    inversion_probability = 0.4  # Possible
-                    inversion_category = 'weak'
-                else:
-                    inversion_probability = 0.1  # Unlikely
-                    inversion_category = 'none'
-                
-                inversion_metrics['temperature_inversion_strength_c'] = inversion_strength_c
-                inversion_metrics['temperature_inversion_probability'] = inversion_probability
-                inversion_metrics['temperature_inversion_category'] = inversion_category
-                
-                logger.info(f"Temperature inversion: {inversion_category} ({inversion_strength_c:.1f}°C, {inversion_probability:.1%} probability)")
+            if not morrison_hours or not evergreen_hours:
+                logger.warning("Insufficient hourly data for katabatic gradient analysis")
+                return {}
             
-            # Cooling efficiency analysis
-            if 'evergreen_overnight_cooling_c' in cooling_metrics:
-                evergreen_cooling = abs(cooling_metrics['evergreen_overnight_cooling_c'])
-                
-                # Radiative cooling efficiency (stronger cooling = higher efficiency)
-                if evergreen_cooling > 5.0:
-                    cooling_efficiency = 0.9
-                    efficiency_category = 'excellent'
-                elif evergreen_cooling > 3.0:
-                    cooling_efficiency = 0.7
-                    efficiency_category = 'good'
-                elif evergreen_cooling > 1.5:
-                    cooling_efficiency = 0.5
-                    efficiency_category = 'moderate'
-                else:
-                    cooling_efficiency = 0.2
-                    efficiency_category = 'poor'
-                
-                inversion_metrics['overnight_cooling_efficiency'] = cooling_efficiency
-                inversion_metrics['cooling_efficiency_category'] = efficiency_category
-                inversion_metrics['expected_cooling_c'] = evergreen_cooling
-                
-                logger.info(f"Cooling efficiency: {efficiency_category} ({evergreen_cooling:.1f}°C expected)")
+            # Calculate hourly temperature gradients (CORRECT katabatic physics)
+            hourly_gradients = []
+            morning_gradients = []  # 6AM-9AM critical period
             
-            inversion_metrics['forecast_timestamp'] = datetime.now().isoformat()
+            for i, m_hour in enumerate(morrison_hours):
+                if i < len(evergreen_hours):
+                    e_hour = evergreen_hours[i]
+                    m_temp = m_hour.get('temperature_f')
+                    e_temp = e_hour.get('temperature_f')
+                    hour_num = m_hour.get('hour')
+                    
+                    if isinstance(m_temp, (int, float)) and isinstance(e_temp, (int, float)):
+                        # CORRECT: Evergreen - Morrison (negative = good katabatic)
+                        gradient_f = e_temp - m_temp
+                        gradient_c = gradient_f * 5/9
+                        hourly_gradients.append(gradient_c)
+                        
+                        # Track critical morning period
+                        if 6 <= hour_num <= 8:  # 6AM-8AM peak katabatic period
+                            morning_gradients.append(gradient_c)
+            
+            if not hourly_gradients:
+                return {}
+            
+            # Katabatic gradient analysis
+            avg_gradient_c = sum(hourly_gradients) / len(hourly_gradients)
+            morning_avg_c = sum(morning_gradients) / len(morning_gradients) if morning_gradients else avg_gradient_c
+            
+            # Count excellent katabatic hours (Evergreen significantly colder)
+            excellent_hours = sum(1 for g in hourly_gradients if g < -3.0)  # >3°C colder
+            good_hours = sum(1 for g in hourly_gradients if -3.0 <= g < -1.0)  # 1-3°C colder
+            
+            # Katabatic potential assessment (CORRECTED)
+            if avg_gradient_c < -3.0:
+                katabatic_probability = 0.9
+                katabatic_category = 'excellent'
+            elif avg_gradient_c < -1.5:
+                katabatic_probability = 0.7
+                katabatic_category = 'good'
+            elif avg_gradient_c < -0.5:
+                katabatic_probability = 0.5
+                katabatic_category = 'moderate'
+            elif avg_gradient_c < 1.0:
+                katabatic_probability = 0.3
+                katabatic_category = 'marginal'
+            else:
+                katabatic_probability = 0.1
+                katabatic_category = 'poor'
+            
+            # Build metrics (using correct terminology)
+            inversion_metrics = {
+                'mean_elevation_temp_diff_c': avg_gradient_c,  # Maintain existing key name
+                'temperature_inversion_strength_c': abs(avg_gradient_c),  # Magnitude for compatibility
+                'temperature_inversion_probability': katabatic_probability,
+                'temperature_inversion_category': katabatic_category,
+                'morning_katabatic_gradient_c': morning_avg_c,
+                'excellent_katabatic_hours': excellent_hours,
+                'good_katabatic_hours': good_hours,
+                'total_forecast_hours': len(hourly_gradients)
+            }
+            
+            logger.info(f"Katabatic gradient: {katabatic_category} (avg: {avg_gradient_c:.1f}°C, morning: {morning_avg_c:.1f}°C, {katabatic_probability:.1%} probability)")
+            logger.info(f"Favorable hours: {excellent_hours + good_hours}/{len(hourly_gradients)} ({excellent_hours} excellent, {good_hours} good)")
+            
             return inversion_metrics
             
         except Exception as e:
-            logger.error(f"Error calculating temperature inversion potential: {e}")
+            logger.error(f"Error calculating katabatic temperature gradient potential: {e}")
             return {}
     
     def get_hourly_temperature_evolution(self, target_date: Optional[str] = None) -> Dict:
