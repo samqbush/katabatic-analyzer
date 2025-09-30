@@ -72,6 +72,10 @@ class EnhancedCurrentConditionsProvider:
             katabatic_factors = self.pattern_detector.calculate_katabatic_potential_score(target_date)
             conditions.update(katabatic_factors)
             
+            # Calculate missing historical comparison factors that are needed for correlations
+            logger.debug("Adding missing historical comparison factors...")
+            self._add_missing_historical_factors(conditions)
+            
             # Add metadata
             conditions['data_source'] = 'visual_crossing_forecast'
             conditions['collection_timestamp'] = datetime.now().isoformat()
@@ -246,6 +250,45 @@ class EnhancedCurrentConditionsProvider:
         
         return recommendations.get(readiness, 'Unknown readiness level')
 
+    def _add_missing_historical_factors(self, conditions: Dict) -> None:
+        """Add missing historical comparison factors needed for correlation analysis"""
+        
+        try:
+            # Calculate elevation_cooling_differential 
+            # Formula: evergreen_overnight_cooling_c - morrison_overnight_cooling_c
+            evergreen_cooling = conditions.get('evergreen_overnight_cooling_c')
+            morrison_cooling = conditions.get('morrison_overnight_cooling_c')
+            
+            if evergreen_cooling is not None and morrison_cooling is not None:
+                elevation_cooling_differential = evergreen_cooling - morrison_cooling
+                conditions['elevation_cooling_differential'] = elevation_cooling_differential
+                logger.debug(f"Added elevation_cooling_differential: {elevation_cooling_differential:.3f}")
+            
+            # Calculate relative_cooling_efficiency
+            # Formula: evergreen_overnight_cooling_c / (morrison_overnight_cooling_c + 0.1)
+            if evergreen_cooling is not None and morrison_cooling is not None:
+                relative_cooling_efficiency = evergreen_cooling / (morrison_cooling + 0.1)
+                conditions['relative_cooling_efficiency'] = relative_cooling_efficiency
+                logger.debug(f"Added relative_cooling_efficiency: {relative_cooling_efficiency:.3f}")
+            
+            logger.debug("Successfully added missing historical comparison factors")
+            
+            # Add factor name mappings for correlation analysis compatibility
+            # Map forecast factor names to historical analysis factor names
+            factor_mappings = {
+                'morning_elevation_diff_mean': 'overnight_elevation_diff_mean',  # Use overnight as proxy for morning
+                'min_temp_differential_c': 'mean_elevation_temp_diff_c',  # Use elevation temp diff as proxy
+                'moisture_stability_score': 'dewpoint_depression_avg_c'  # Use dewpoint depression as moisture proxy
+            }
+            
+            for historical_name, forecast_name in factor_mappings.items():
+                if forecast_name in conditions and historical_name not in conditions:
+                    conditions[historical_name] = conditions[forecast_name]
+                    logger.debug(f"Mapped {forecast_name} -> {historical_name}: {conditions[historical_name]:.3f}")
+            
+        except Exception as e:
+            logger.warning(f"Failed to add missing historical factors: {e}")
+
 
 def test_enhanced_current_conditions():
     """Test the enhanced current conditions provider"""
@@ -304,6 +347,9 @@ def test_enhanced_current_conditions():
     except Exception as e:
         print(f"❌ Test failed: {e}")
         return False
+
+
+
 
 
 if __name__ == "__main__":

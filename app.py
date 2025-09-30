@@ -542,17 +542,17 @@ class SimplifiedWindAnalyzerDashboard:
             'katabatic_potential_score': 'Overall atmospheric potential for katabatic wind development based on synoptic patterns. Values 0-1, higher is better.',
             'pattern_confidence': 'Confidence level in current synoptic pattern analysis and katabatic potential assessment. Values 0-1, higher means more reliable.',
             'atmospheric_stability_index': 'Atmospheric stability measure. Values 0-1. Higher values indicate more stable conditions that support katabatic flows.',
-            'avg_pressure_gradient_mb': 'Average pressure gradient between Morrison and Evergreen. Positive gradients support downslope (katabatic) flow.',
-            'overnight_cooling_efficiency': 'How efficiently the atmosphere cools overnight through radiative processes. Values 0-1, higher is better.',
-            'mean_elevation_temp_diff_c': 'Morrison minus Evergreen temperature difference. Negative values mean Evergreen is colder (good for katabatic winds).',
-            'overnight_elevation_diff_mean': 'Average overnight temperature difference between Morrison and Evergreen. Negative values indicate temperature inversion.',
-            'elevation_gradient_c_per_1000ft': 'Temperature change per 1000 feet of elevation. Negative values indicate temperature inversion (colder at higher elevation).',
-            'dewpoint_depression_avg_c': 'Difference between temperature and dewpoint. Higher values indicate drier air, better for radiative cooling.',
+            'avg_pressure_gradient_mb': 'Average pressure gradient between Morrison and Evergreen (mb). Positive gradients support downslope (katabatic) flow. Typical range: -2 to +4 mb.',
+            'overnight_cooling_efficiency': 'How efficiently the atmosphere cools overnight through radiative processes. Scale: 0-1 (0% to 100%), higher is better.',
+            'mean_elevation_temp_diff_c': 'Morrison minus Evergreen temperature difference (°C). Negative values mean Evergreen is colder (good for katabatic winds). Scale: -10°C to +5°C typical.',
+            'overnight_elevation_diff_mean': 'Average overnight temperature difference between Morrison and Evergreen (°C). Negative values indicate temperature inversion. Scale: -8°C to +3°C.',
+            'elevation_gradient_c_per_1000ft': 'Temperature change per 1000 feet of elevation (°C/1000ft). Negative values indicate temperature inversion (colder at higher elevation). Scale: -6 to +2°C/1000ft typical.',
+            'dewpoint_depression_avg_c': 'Difference between temperature and dewpoint (°C). Scale: 0-20°C typical range. Higher values indicate drier air, better for radiative cooling and katabatic wind development.',
             'radiative_cooling_potential': 'Atmospheric potential for radiative cooling based on humidity and cloud cover. Values 0-1, higher is better.',
             'moisture_stability_score': 'Atmospheric moisture stability that affects cooling efficiency. Values 0-1, higher indicates more stable moisture conditions.',
-            'temperature_inversion_strength_c': 'Strength of temperature inversion between Morrison and Evergreen. Higher values indicate stronger inversions.',
-            'temperature_inversion_probability': 'Probability (0-1) that a temperature inversion will develop or persist.',
-            'differential_cooling_advantage_c': 'How much more Evergreen cools compared to Morrison. Negative values are favorable for katabatic winds.'
+            'temperature_inversion_strength_c': 'Strength of temperature inversion between Morrison and Evergreen (°C). Higher values indicate stronger inversions. Scale: 0-8°C typical, >3°C excellent.',
+            'temperature_inversion_probability': 'Probability (0-1) that a temperature inversion will develop or persist. Scale: 0% to 100%.',
+            'differential_cooling_advantage_c': 'How much more Evergreen cools compared to Morrison (°C). Negative values are favorable for katabatic winds. Scale: -8°C to +3°C.'
         }
         
         return descriptions.get(factor_name, f'Atmospheric factor: {factor_name.replace("_", " ").title()}')
@@ -594,6 +594,42 @@ class SimplifiedWindAnalyzerDashboard:
                 st.info(f"🟡 **Moderately stable** ({current_val:.2f}): Supports some katabatic flow")
             else:
                 st.error(f"🔴 **Unstable conditions** ({current_val:.2f}): Poor for katabatic development")
+        
+        elif factor_name == 'dewpoint_depression_avg_c':
+            if current_val >= 15:
+                st.success(f"🟢 **Very dry air** ({current_val:.1f}°C): Excellent for radiative cooling and katabatic development")
+            elif current_val >= 10:
+                st.success(f"🟢 **Dry air** ({current_val:.1f}°C): Good conditions for radiative cooling")
+            elif current_val >= 5:
+                st.info(f"🟡 **Moderately dry** ({current_val:.1f}°C): Some radiative cooling potential")
+            elif current_val >= 2:
+                st.warning(f"🟠 **Moist air** ({current_val:.1f}°C): Limited radiative cooling potential")
+            else:
+                st.error(f"🔴 **Very moist air** ({current_val:.1f}°C): Poor conditions for radiative cooling")
+        
+        elif factor_name == 'avg_pressure_gradient_mb':
+            if current_val >= 2:
+                st.success(f"🟢 **Strong downslope gradient** ({current_val:.1f} mb): Excellent pressure support for katabatic flow")
+            elif current_val >= 1:
+                st.success(f"🟢 **Good downslope gradient** ({current_val:.1f} mb): Good pressure support for katabatic flow")
+            elif current_val >= 0:
+                st.info(f"🟡 **Neutral gradient** ({current_val:.1f} mb): Some pressure support")
+            elif current_val >= -1:
+                st.warning(f"🟠 **Weak upslope gradient** ({current_val:.1f} mb): Opposes katabatic flow")
+            else:
+                st.error(f"🔴 **Strong upslope gradient** ({current_val:.1f} mb): Strongly opposes katabatic flow")
+        
+        elif factor_name in ['mean_elevation_temp_diff_c', 'overnight_elevation_diff_mean']:
+            if current_val <= -5:
+                st.success(f"🟢 **Strong temperature inversion** ({current_val:.1f}°C): Evergreen much colder - excellent for katabatic winds")
+            elif current_val <= -2:
+                st.success(f"🟢 **Good temperature inversion** ({current_val:.1f}°C): Evergreen colder - good for katabatic winds")
+            elif current_val <= 0:
+                st.info(f"🟡 **Weak temperature inversion** ({current_val:.1f}°C): Slight temperature difference")
+            elif current_val <= 2:
+                st.warning(f"🟠 **No inversion** ({current_val:.1f}°C): Morrison colder - opposes katabatic flow")
+            else:
+                st.error(f"🔴 **Strong anti-inversion** ({current_val:.1f}°C): Morrison much colder - strongly opposes katabatic flow")
         
         else:
             # Generic impact based on correlation
@@ -846,7 +882,7 @@ class SimplifiedWindAnalyzerDashboard:
         
         # Extract key factors that are available
         available_factors = {}
-        for i, predictor in enumerate(predictors[:3]):  # Top 3 factors
+        for i, predictor in enumerate(predictors[:5]):  # Check all top 5 factors for completeness
             factor_name = predictor['factor']
             if factor_name in conditions:
                 available_factors[factor_name] = {
